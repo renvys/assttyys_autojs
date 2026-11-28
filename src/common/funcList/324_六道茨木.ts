@@ -3,6 +3,7 @@ import { Script } from '@/system/script';
 import {
 	analyzeD6CIMap,
 	pickD6CIMapChoice,
+	pickD6CIMapChoiceByIndex,
 	pickD6CIRouteIndex,
 	planD6CIHuanxi,
 	d6ciMapSlotIndex,
@@ -106,13 +107,33 @@ const D6I_SLOT_CANDIDATES: { [key: string]: number[][] } = {
 	'four-4': [[1030, 495], [1030, 435]],
 };
 // 离开岛屿/选卡后等镜头稳定，再用同一张新帧确认地图、读图和点击。
+// 按退场动画实测区分：神秘/回血面板为 2D 叠加退场更快；宁息商店退场镜头回正较慢，保守留余量。
 const D6I_MAP_RETURN_CLICK_MIN_MS = 1050;
+const D6I_MAP_RETURN_MIN_MS_BY_SOURCE: { [source: string]: number } = {
+	mystery: 750,
+	ningxi: 900,
+	chaos_chest: 950,
+	quenlian: 1000,
+	card: 1050,
+	ningxi_shop: 1150,
+};
 // 回图首点前复找原标签邻域。坐标仍在移动时让下一轮重选，避免点空后进入点击冷却。
 const D6I_MAP_LABEL_VERIFY_WINDOW_MS = 1200;
 const D6I_MAP_LABEL_VERIFY_RADIUS = 24;
 const D6I_HUANXI_TIMEOUT_MS = 6000;
 const D6I_HUANXI_STABLE_MS = 350;
-const D6I_HUANXI_CONFIRM_ATTEMPTS = 2;
+const D6I_HUANXI_CONFIRM_RETRY_MS = 800;
+const D6I_HUANXI_CONFIRM_ATTEMPTS = 3;
+const D6I_HUANXI_OCR_ATTEMPTS = 2;
+// 点唤息后弹窗约 200~350ms 出现：原地短轮询确认，省掉回主循环等待的 loopDelay。
+const D6I_HUANXI_CONFIRM_POLL_TRIES = 5;
+const D6I_HUANXI_CONFIRM_POLL_MS = 100;
+// 选怪/选精英后原地快轮询「挑战」（含锁定阵容检查），避开主循环空等（原均耗 ~1.17s）。
+const D6I_SELECT_CHALLENGE_POLL_MS = 120;
+const D6I_SELECT_CHALLENGE_TIMEOUT_MS = 1400;
+// 开局链连跳（确定试炼式神→上阵开启、法器→初始技能）原地短轮询，超时交主循环兜底。
+const D6I_START_CHAIN_POLL_MS = 120;
+const D6I_START_CHAIN_TIMEOUT_MS = 1400;
 // 未知岛屿连续出现多久才提示并暂停点击（过滤转场残影）。
 const D6I_UNKNOWN_NOTIFY_MS = 10000; // TODO(计算)
 const D6I_UNKNOWN_CONT_GAP_MS = 4000; // TODO(计算)
@@ -184,6 +205,7 @@ const OP = {
 	BOSS_BATTLE_HUD: 26,
 	HUANXI_AVAILABLE: 27,
 	HUANXI_CONFIRM: 28,
+	HUANXI_GENERIC_DIALOG: 29,
 } as const;
 // 地图阶段的 operator：命中它们不算“离开地图”，标签连点计数不清零。
 const D6I_MAP_PHASE_OPERATORS: { [key: number]: boolean } = {
@@ -231,6 +253,9 @@ let huanxiPending: {
 	before: string;
 	confirmed: boolean;
 	confirmAttempts: number;
+	confirmClickAt: number;
+	ocrAttempts: number;
+	ocrAt: number;
 	candidate: string;
 	candidateAt: number;
 } | null = null;
@@ -238,9 +263,13 @@ let huanxiPending: {
 function d6iMarkMapReturn(source: string, time: number): void {
 	lastMapReturnTime = time;
 	lastMapReturnSource = source;
+}
+
+function d6iConfirmMapReturn(): void {
 	huanxiUsedOnRow = false;
 	preferSummonedNingxi = false;
 	mapStateCache = null;
+	lastMapClickTime = 0;
 }
 let lastCardClickTime = 0;
 let lastNingxiClickTime = 0;
@@ -396,7 +425,7 @@ export class Func324 implements IFuncOrigin {
 				[right, 1210, 636, 0xffe8a3],
 				[right, 1147, 588, 0x989465],
 			]],
-			oper: [[right, 1280, 720, 1128, 590, 1240, 665, 500]],
+			oper: [[right, 1280, 720, 1128, 590, 1240, 665, 300]],
 		},
 		{ // 2 START_DEPLOY: 上阵页右下「开启 x60」（真正开始本局）
 			// 1280x720 实机取点：MuMu-20261126-214323-074.png
@@ -421,7 +450,7 @@ export class Func324 implements IFuncOrigin {
 				[left, 308, 599, 0x82765c],
 				[left, 310, 639, 0x262221],
 			]],
-			oper: [[left, 1280, 720, 205, 600, 310, 645, 500]],
+			oper: [[left, 1280, 720, 205, 600, 310, 645, 300]],
 		},
 		{ // 4 INIT_SKILL: 初始技能三选一 → 最右「大妖威势」的「选择」
 			// 依据：实机主地图出现「获得新技能 大妖威势 / 技能 大妖威势 已装配」（如 214331-137）。
@@ -532,8 +561,8 @@ export class Func324 implements IFuncOrigin {
 				[center, 650, 204, 0x725736],
 				[center, 607, 336, 0x85794a],
 			]],
-			// 点精英立绘（如「精英·两面佛」），选中后再由 BATTLE_CHALLENGE 点挑战
-			oper: [[center, 1280, 720, 700, 270, 800, 400, 500]],
+			// 点精英立绘（如「精英·两面佛」），选中后由 pollBattleChallenge 快轮询点挑战
+			oper: [[center, 1280, 720, 700, 270, 800, 400, 250]],
 		},
 		{ // 12 BATTLE_SELECT_MONSTER: 鏖战之屿-点右侧怪物
 			// 跨帧取点：214521-082 + 214553-043（左上「鏖战之屿」标题）
@@ -544,8 +573,8 @@ export class Func324 implements IFuncOrigin {
 				[left, 232, 55, 0xb0b5b1],
 				[left, 106, 49, 0xd2d8d5],
 			]],
-			// 点右侧怪物（如「普通·烟烟罗」）；选中后右下才出「挑战」
-			oper: [[center, 1280, 720, 740, 220, 900, 420, 500]],
+			// 点右侧怪物（如「普通·烟烟罗」）；选中后由 pollBattleChallenge 快轮询点挑战
+			oper: [[center, 1280, 720, 740, 220, 900, 420, 250]],
 		},
 		{ // 13 BATTLE_CHALLENGE: 挑战
 			// 跨帧取点：214521-082 + 215331-849（右下「挑战」按钮）
@@ -733,9 +762,22 @@ export class Func324 implements IFuncOrigin {
 			oper: [[right, 1280, 720, 1125, 585, 1190, 643, 250]],
 			notForCnt: true,
 		},
-		{ // 28 HUANXI_CONFIRM: 点唤息后才进入确认流程，沿用其他六道的通用确认框。
+		{ // 28 HUANXI_CONFIRM: 唤息专属确认弹窗的正文与确认按钮。
+			desc: [1280, 720, [
+				[center, 799, 268, 0xd9c5ae],
+				[center, 467, 429, 0xda624a],
+				[center, 700, 431, 0xe9b05e],
+				[center, 641, 429, 0xd9c5ae],
+				[center, 715, 319, 0x2e2a26],
+				[center, 774, 325, 0x272420],
+				[center, 800, 324, 0x272420],
+				[center, 798, 310, 0x38342e],
+			]],
+			oper: [[center, 1280, 720, 704, 422, 806, 454, 200]],
+			notForCnt: true,
+		},
+		{ // 29 HUANXI_GENERIC_DIALOG: 仅用于 OCR 兜底检测。
 			desc: '退出结算_取消确认框',
-			oper: [[center, 1280, 720, 680, 411, 838, 452, 200]],
 			notForCnt: true,
 		},
 	];
@@ -947,68 +989,57 @@ export class Func324 implements IFuncOrigin {
 
 		const mapRowSignature = (state: D6CIMapState): string => state.reachable.map(node => node.type).join('/');
 
-		// 唤息期间由本功能独占识别，避免通用结算功能抢点确认框或点击旧地图行。
-		const handleHuanxiPending = (): boolean => {
-			const pending = huanxiPending;
-			if (!pending) return false;
+		// 识别并确认唤息弹窗（彩色直配优先，通用弹窗走 OCR 兜底）。
+		const tryConfirmHuanxiDialog = (pending: NonNullable<typeof huanxiPending>): { dialog: boolean; genericDialog: boolean; clicked: boolean } => {
 			const time = now();
-			const dialog = detect(OP.HUANXI_CONFIRM, '六道茨木_唤息确认框');
-			const mapSource = dialog ? '' : detectMapSource();
+			const dialog = detect(OP.HUANXI_CONFIRM, '六道茨木_唤息正文', 96);
+			const genericDialog = !dialog && detect(OP.HUANXI_GENERIC_DIALOG, '六道茨木_通用确认框');
 			if (dialog && time - pending.startedAt < D6I_HUANXI_TIMEOUT_MS
-				&& !pending.confirmed && pending.confirmAttempts < D6I_HUANXI_CONFIRM_ATTEMPTS) {
-				pending.confirmAttempts++;
+					&& !pending.confirmed
+					&& pending.confirmAttempts < D6I_HUANXI_CONFIRM_ATTEMPTS
+					&& (!pending.confirmClickAt || time - pending.confirmClickAt >= D6I_HUANXI_CONFIRM_RETRY_MS)) {
+				const button = thisOperator[OP.HUANXI_CONFIRM].oper;
+				if (button && button.length) {
+					thisScript.regionClick(button);
+					pending.confirmAttempts++;
+					pending.confirmClickAt = now();
+					lastActiveTime = pending.confirmClickAt;
+					d6jueAnalysisLog('ci.huanxi.confirm', { attempt: pending.confirmAttempts, detection: 'color' });
+					return { dialog, genericDialog, clicked: true };
+				}
+			}
+			if (genericDialog && !pending.confirmed
+					&& pending.confirmAttempts < D6I_HUANXI_CONFIRM_ATTEMPTS
+					&& pending.ocrAttempts < D6I_HUANXI_OCR_ATTEMPTS
+					&& (!pending.ocrAt || time - pending.ocrAt >= D6I_HUANXI_CONFIRM_RETRY_MS)) {
+				pending.ocrAttempts++;
+				pending.ocrAt = time;
 				try {
 					const helper = thisScript.helperBridge.helper;
-					const start = helper.GetPoint(433, 270, center);
-					const end = helper.GetPoint(847, 411, center);
-					const text = thisScript.findText('唤息|宁息', 0, [start.x, start.y, end.x, end.y], '包含');
-					if (text.some(item => /唤息|宁息/.test(item.label)) && oper([OP.HUANXI_CONFIRM], '六道茨木_唤息确认')) {
-						pending.confirmed = true;
-						pending.candidate = '';
-						d6jueAnalysisLog('ci.huanxi.confirm', {});
+					const start = helper.GetPoint(435, 286, center);
+					const end = helper.GetPoint(848, 344, center);
+					const text = thisScript.findText('宁息', 0, [start.x, start.y, end.x, end.y], '包含');
+					if (text.some(item => /召[唤喚]\s*宁息|宁息之[屿嶼]/.test(item.label))) {
+						const button = thisOperator[OP.HUANXI_CONFIRM].oper;
+						if (button && button.length) {
+							thisScript.regionClick(button);
+							pending.confirmAttempts++;
+							pending.confirmClickAt = now();
+							lastActiveTime = pending.confirmClickAt;
+							d6jueAnalysisLog('ci.huanxi.confirm', { attempt: pending.confirmAttempts, detection: 'ocr' });
+							return { dialog, genericDialog, clicked: true };
+						}
 					}
 				} catch (e) {
 					log(`唤息确认文字识别失败: ${e}`);
 				}
-				return true;
 			}
-			if (mapSource && time - mapPollTime >= D6I_HUANXI_STABLE_MS) {
-				mapPollTime = time;
-				const state = readMapState(true);
-				const row = state && mapRowSignature(state);
-				const changed = row && row !== pending.before && row.indexOf('unknown') < 0
-					&& state.reachable.some(node => node.type === '宁息');
-				if (!changed) {
-					pending.candidate = '';
-				} else if (row !== pending.candidate) {
-					pending.candidate = row;
-					pending.candidateAt = time;
-				} else if (time - pending.candidateAt >= D6I_HUANXI_STABLE_MS) {
-					d6jueAnalysisLog('ci.huanxi.ready', { before: pending.before, after: row, elapsed: time - pending.startedAt });
-					huanxiPending = null;
-					preferSummonedNingxi = true;
-					mapPollTime = 0;
-					mapStateCache = null;
-					return true;
-				}
-			} else if (!mapSource) {
-				pending.candidate = '';
-			}
-			if (time - pending.startedAt < D6I_HUANXI_TIMEOUT_MS) return true;
-			huanxiPending = null;
-			mapPollTime = 0;
-			mapStateCache = null;
-			d6jueAnalysisLog('ci.huanxi.timeout', { before: pending.before, confirmed: pending.confirmed, map: !!mapSource });
-			if (!mapSource) {
-				thisScript.myToast('六道茨木：唤息后未回到地图，请检查当前界面');
-				thisScript.rerun('__停止脚本__');
-			}
-			return true;
+			return { dialog, genericDialog, clicked: false };
 		};
 
 		const canTryHuanxi = (): boolean => started && !huanxiUsedOnRow && labelClickStreak === 0
-			&& detect(OP.HUANXI_AVAILABLE, '六道茨木_唤息可用', 98)
-			&& !detect(OP.HUANXI_DARK, '六道茨木_唤息不可用', 98);
+				&& detect(OP.HUANXI_AVAILABLE, '六道茨木_唤息可用', 98)
+				&& !detect(OP.HUANXI_DARK, '六道茨木_唤息不可用', 98);
 
 		const tryHuanxi = (state: D6CIMapState): boolean => {
 			const plan = planD6CIHuanxi(state);
@@ -1017,8 +1048,9 @@ export class Func324 implements IFuncOrigin {
 			if (!button || !button.length) return false;
 			huanxiUsedOnRow = true;
 			const before = mapRowSignature(state);
-			huanxiPending = { startedAt: now(), before, confirmed: false, confirmAttempts: 0, candidate: '', candidateAt: 0 };
+			huanxiPending = { startedAt: now(), before, confirmed: false, confirmAttempts: 0, confirmClickAt: 0, ocrAttempts: 0, ocrAt: 0, candidate: '', candidateAt: 0 };
 			thisScript.regionClick(button);
+			lastActiveTime = now();
 			d6jueAnalysisLog('ci.huanxi.click', {
 				before,
 				cost: 300,
@@ -1026,20 +1058,27 @@ export class Func324 implements IFuncOrigin {
 				huanxiMs: plan.huanxiMs,
 				next: plan.nextType || 'unknown',
 			});
+			// 弹窗通常在 200~350ms 内弹出，原地短轮询立刻确认，省掉一次主循环往返。
+			for (let attempt = 0; attempt < D6I_HUANXI_CONFIRM_POLL_TRIES && huanxiPending; attempt++) {
+				thisScript.keepScreen();
+				const res = tryConfirmHuanxiDialog(huanxiPending);
+				if (res.clicked) break;
+				if (attempt < D6I_HUANXI_CONFIRM_POLL_TRIES - 1) sleep(D6I_HUANXI_CONFIRM_POLL_MS);
+			}
 			return true;
 		};
 
 		// ---- 主地图：识别到就点一个节点，靠点击冷却防连点（无步数确认）----
-		const handleMapNodes = (mapSource: string): boolean => {
+		const handleMapNodes = (mapSource: string, preReadState?: D6CIMapState | null): boolean => {
 			const mapNow = now();
 			const nextClickTime = lastMapClickTime + D6I_MAP_CLICK_COOLDOWN_MS;
+			let frameMapState: D6CIMapState | null = preReadState || null;
 			if (lastMapReturnTime > 0) {
 				const returnTime = lastMapReturnTime;
 				const returnSource = lastMapReturnSource;
-				lastMapReturnTime = 0;
-				lastMapReturnSource = '';
-				// 神秘岛退场很快。把上次点击冷却与回图保护合并，避免冷却结束后再等一次地图轮询。
-				const clickSleep = Math.max(returnTime + D6I_MAP_RETURN_CLICK_MIN_MS, nextClickTime) - mapNow;
+				const returnMinMs = D6I_MAP_RETURN_MIN_MS_BY_SOURCE[returnSource] || D6I_MAP_RETURN_CLICK_MIN_MS;
+				// 已确认进岛并退回后，不再叠加进岛前的防连点冷却（神秘岛进退 <1s 曾被强行拖到 ~1.5s）。
+				const clickSleep = returnTime + returnMinMs - mapNow;
 				if (clickSleep > 0) {
 					sleep(clickSleep);
 					thisScript.keepScreen();
@@ -1050,12 +1089,27 @@ export class Func324 implements IFuncOrigin {
 						clickSleep,
 						source: mapSource || 'non_map',
 					});
-					if (!mapSource) return false;
 				}
-				if (now() - returnTime < D6I_MAP_RETURN_CLICK_MIN_MS + D6I_MAP_LABEL_VERIFY_WINDOW_MS) {
+				if (!mapSource) {
+					lastMapReturnTime = returnTime;
+					lastMapReturnSource = returnSource;
+					return false;
+				}
+				const returnState = readMapState();
+				if (!returnState || !returnState.reachable.length) {
+					lastMapReturnTime = returnTime;
+					lastMapReturnSource = returnSource;
+					return false;
+				}
+				lastMapReturnTime = 0;
+				lastMapReturnSource = '';
+				d6iConfirmMapReturn();
+				// 复用本帧已解析的小地图结果，避免 d6iConfirmMapReturn 清缓存后同帧重读。
+				frameMapState = returnState;
+				if (now() - returnTime < returnMinMs + D6I_MAP_LABEL_VERIFY_WINDOW_MS) {
 					verifyMapLabelUntil = now() + D6I_MAP_LABEL_VERIFY_WINDOW_MS;
 				}
-			} else if (mapNow < nextClickTime || mapNow - mapPollTime < D6I_MAP_POLL_MS) {
+			} else if (!frameMapState && (mapNow < nextClickTime || mapNow - mapPollTime < D6I_MAP_POLL_MS)) {
 				return false;
 			}
 			mapPollTime = now();
@@ -1073,7 +1127,9 @@ export class Func324 implements IFuncOrigin {
 				const visibleTypes: string[] = [];
 				const labelPoints: { [type: string]: { x: number; y: number } } = {};
 				let labelType = '';
-				for (const type of D6I_MAP_ORDER) {
+				// 唤息成功后只找宁息标签，省掉另外 4 种类型的多点找色。
+				const scanOrder = preferSummonedNingxi ? ['宁息'] : D6I_MAP_ORDER;
+				for (const type of scanOrder) {
 					const key = `六道茨木_节点_${type}`;
 					if (!thisScript.multiFindColors[key]) continue;
 					const point = thisScript.findMultiColor(key, undefined, false, true);
@@ -1091,18 +1147,25 @@ export class Func324 implements IFuncOrigin {
 					}
 					const allBattleLabels = visibleTypes.length === 1 && labelType === '鏖战';
 					const maySummon = !preferSummonedNingxi && !labelPoints.宁息 && canTryHuanxi();
-					// 只有一个标签且无法唤息时，两步选路不会改变点击目标。
-					const singleTypeMatches = !preferSummonedNingxi && !maySummon && visibleTypes.length === 1
+					// 只有一个标签且无法唤息、且本帧未预读小地图时，两步选路不会改变点击目标。
+					const singleTypeMatches = !preferSummonedNingxi && !maySummon && !frameMapState && visibleTypes.length === 1
 						? thisScript.findMultiColorEx(`六道茨木_节点_${labelType}`) : null;
-					const state = preferSummonedNingxi || singleTypeMatches?.length === 1 ? null : readMapState();
+					const state = preferSummonedNingxi
+						? null
+						: (frameMapState || (singleTypeMatches?.length === 1 ? null : readMapState()));
+					let stateCounts: { [type: string]: number } | null = null;
 					if (state && state.reachable.length > 0) {
 						const counts = state.reachable.reduce((types, node) => {
 							types[node.type] = (types[node.type] || 0) + 1;
 							return types;
 						}, {} as { [type: string]: number });
-						const labelsAgree = visibleTypes.length === Object.keys(counts).length && visibleTypes.every(type => counts[type] > 0);
+						stateCounts = counts;
+						const visibleCovered = visibleTypes.every(type => counts[type] > 0);
+						const labelsAgree = visibleTypes.length === Object.keys(counts).length && visibleCovered;
 						const huanxiAvailable = maySummon && state.reachable.length < 4 && (state.lookahead || allBattleLabels);
-						if (labelsAgree && (state.lookahead || huanxiAvailable)) {
+						// 唤息点击的是固定按钮，不依赖全部 3D 标签坐标齐备；只要小地图覆盖所有可见标签即可安全评估唤息。
+						if (huanxiAvailable && visibleCovered && tryHuanxi(state)) return true;
+						if (labelsAgree && state.lookahead) {
 							const points = visibleTypes.reduce((result, type) => {
 								const matches = counts[type] > 1
 									? singleTypeMatches || thisScript.findMultiColorEx(`六道茨木_节点_${type}`)
@@ -1111,7 +1174,6 @@ export class Func324 implements IFuncOrigin {
 								return result;
 							}, [] as { type: string; point: { x: number; y: number } }[]).sort((a, b) => a.point.x - b.point.x);
 							if (points.length === state.reachable.length && points.every((match, i) => match.type === state.reachable[i].type)) {
-								if (huanxiAvailable && tryHuanxi(state)) return true;
 								const current = points.findIndex(match => match.type === labelType && match.point.x === labelPoint.x);
 								const baseline = current >= 0 ? current : points.findIndex(match => match.type === labelType);
 								const target = pickD6CIRouteIndex(state, baseline);
@@ -1119,7 +1181,7 @@ export class Func324 implements IFuncOrigin {
 									labelType = points[target].type;
 									labelPoint = points[target].point;
 								}
-								if (state.lookahead) route = state.lookahead.map(next => next.join('/')).join('|');
+								route = state.lookahead.map(next => next.join('/')).join('|');
 							}
 						}
 					}
@@ -1127,15 +1189,23 @@ export class Func324 implements IFuncOrigin {
 					if (!preferSummonedNingxi || labelType === '宁息') {
 						if (now() < verifyMapLabelUntil) {
 							const key = `六道茨木_节点_${labelType}`;
-							const previous = singleTypeMatches && labelType === visibleTypes[0]
-								? singleTypeMatches : thisScript.findMultiColorEx(key);
+							const uniqueByMap = !!(stateCounts && stateCounts[labelType] === 1);
+							const previous = uniqueByMap
+								? null
+								: (singleTypeMatches && labelType === visibleTypes[0]
+									? singleTypeMatches : thisScript.findMultiColorEx(key));
 							thisScript.keepScreen();
 							if (!detectMapSource()) return false;
-							const current = thisScript.findMultiColorEx(key);
-							const radius = D6I_MAP_LABEL_VERIFY_RADIUS;
-							// 同类标签在两帧都唯一，镜头移动后也能确认目标。
-							const refreshed = previous.length === 1 && current.length === 1 ? current[0]
-								: current.find(point => Math.abs(point.x - labelPoint.x) <= radius && Math.abs(point.y - labelPoint.y) <= radius);
+							let refreshed: { x: number; y: number } | null = null;
+							if (uniqueByMap) {
+								refreshed = thisScript.findMultiColor(key, undefined, false, true);
+							} else {
+								const current = thisScript.findMultiColorEx(key);
+								const radius = D6I_MAP_LABEL_VERIFY_RADIUS;
+								// 同类标签在两帧都唯一，镜头移动后也能确认目标。
+								refreshed = previous && previous.length === 1 && current.length === 1 ? current[0]
+									: (current.find(point => Math.abs(point.x - labelPoint.x) <= radius && Math.abs(point.y - labelPoint.y) <= radius) || null);
+							}
 							if (!refreshed) {
 								mapPollTime = 0;
 								d6jueAnalysisLog('ci.map.label_shift', { type: labelType, x: labelPoint.x, y: labelPoint.y });
@@ -1171,7 +1241,7 @@ export class Func324 implements IFuncOrigin {
 				}
 			}
 
-			const state = readMapState();
+			const state = frameMapState || readMapState();
 			if (!state) {
 				mapNullStreak++;
 				const nullNow = now();
@@ -1224,12 +1294,19 @@ export class Func324 implements IFuncOrigin {
 
 			if (state.reachable.length === 0) return false;
 
+			// 小地图兜底路径同样支持主动唤息与两步选路，保持策略一致。
+			if (!preferSummonedNingxi && canTryHuanxi() && tryHuanxi(state)) return true;
+
 			const priorities = preferSummonedNingxi ? { ...D6I_MAP_PRIORITY, 宁息: D6I_MAP_ORDER.length + 1 } : D6I_MAP_PRIORITY;
-			const choice = pickD6CIMapChoice(state, priorities);
-			if (!choice) {
+			const baseChoice = pickD6CIMapChoice(state, priorities);
+			if (!baseChoice) {
 				d6iLogOnce('mapChoice', 'TODO: d6ciMap 尚未实现节点识别/选择（pickD6CIMapChoice 返回 null）');
 				return false;
 			}
+			const routedIndex = !preferSummonedNingxi && state.lookahead
+				? pickD6CIRouteIndex(state, baseChoice.index)
+				: baseChoice.index;
+			const choice = (routedIndex !== baseChoice.index && pickD6CIMapChoiceByIndex(state, routedIndex)) || baseChoice;
 
 			const slotIndex = d6ciMapSlotIndex(choice.slot);
 			const slotOp = thisOperator[OP.MAP_SLOTS];
@@ -1292,6 +1369,66 @@ export class Func324 implements IFuncOrigin {
 				fallback: fallbackReason,
 				source: mapSource,
 			});
+			return true;
+		};
+
+		// 唤息期间由本功能独占识别，避免通用结算功能抢点确认框或点击旧地图行。
+		const handleHuanxiPending = (): boolean => {
+			const pending = huanxiPending;
+			if (!pending) return false;
+			const time = now();
+			const { dialog, genericDialog, clicked } = tryConfirmHuanxiDialog(pending);
+			if (clicked || dialog || genericDialog) return true;
+			if (pending.confirmClickAt && !dialog && !genericDialog) pending.confirmed = true;
+			const mapSource = detectMapSource();
+			if (mapSource && time - mapPollTime >= D6I_HUANXI_STABLE_MS) {
+				mapPollTime = time;
+				const state = readMapState();
+				const row = state && mapRowSignature(state);
+				const changed = row && row !== pending.before && row.indexOf('unknown') < 0
+						&& state.reachable.some(node => node.type === '宁息');
+				if (!changed) {
+					pending.candidate = '';
+				} else if (row !== pending.candidate) {
+					// 首次看到含宁息的新行：原地短睡 D6I_HUANXI_STABLE_MS 跨帧复核，
+					// 确认稳定后直接衔接进 handleMapNodes，省掉两次主循环等待。
+					pending.candidate = row;
+					pending.candidateAt = time;
+					sleep(D6I_HUANXI_STABLE_MS);
+					thisScript.keepScreen();
+					const confirmMapSource = detectMapSource();
+					const confirmState = confirmMapSource ? readMapState() : null;
+					const confirmRow = confirmState && mapRowSignature(confirmState);
+					if (confirmRow && confirmRow === row && confirmRow.indexOf('unknown') < 0
+							&& confirmState.reachable.some(node => node.type === '宁息')) {
+						d6jueAnalysisLog('ci.huanxi.ready', { before: pending.before, after: confirmRow, elapsed: now() - pending.startedAt });
+						huanxiPending = null;
+						preferSummonedNingxi = true;
+						mapPollTime = 0;
+						mapStateCache = null;
+						return handleMapNodes(confirmMapSource, confirmState);
+					}
+					pending.candidate = '';
+				} else if (time - pending.candidateAt >= D6I_HUANXI_STABLE_MS) {
+					d6jueAnalysisLog('ci.huanxi.ready', { before: pending.before, after: row, elapsed: time - pending.startedAt });
+					huanxiPending = null;
+					preferSummonedNingxi = true;
+					mapPollTime = 0;
+					mapStateCache = null;
+					return handleMapNodes(mapSource, state);
+				}
+			} else if (!mapSource) {
+				pending.candidate = '';
+			}
+			if (time - pending.startedAt < D6I_HUANXI_TIMEOUT_MS) return true;
+			huanxiPending = null;
+			mapPollTime = 0;
+			mapStateCache = null;
+			d6jueAnalysisLog('ci.huanxi.timeout', { before: pending.before, confirmed: pending.confirmed, confirmAttempts: pending.confirmAttempts, ocrAttempts: pending.ocrAttempts, map: !!mapSource });
+			if (!mapSource) {
+				thisScript.myToast('六道茨木：唤息后未回到地图，请检查当前界面');
+				thisScript.rerun('__停止脚本__');
+			}
 			return true;
 		};
 
@@ -1423,6 +1560,56 @@ export class Func324 implements IFuncOrigin {
 			}
 		};
 
+		// 战斗挑战（含锁定阵容检查）：主识别链与选怪/选精英后快轮询共用。
+		const tryBattleChallenge = (via?: string): 'none' | 'wait' | 'locked' | 'clicked' => {
+			if (!detect(OP.BATTLE_CHALLENGE, '六道茨木_挑战检测')) return 'none';
+			const lineupUnlocked = detect(OP.BATTLE_LINEUP_UNLOCKED, '六道茨木_锁定阵容_未锁')
+					&& !detect(OP.BATTLE_LINEUP_LOCKED, '六道茨木_锁定阵容_已锁');
+			if (lineupUnlocked) {
+				const lockGap = now() - lastLineupLockTime;
+				if (lastLineupLockTime > 0 && lockGap < 800) {
+					return 'wait';
+				}
+				if (lineupLockRetry < 2 && oper([OP.BATTLE_LINEUP_UNLOCKED], '六道茨木_勾选锁定阵容')) {
+					lastLineupLockTime = now();
+					lineupLockRetry++;
+					log(`战斗前勾选锁定阵容（第${lineupLockRetry}次）`);
+					d6jueAnalysisLog('ci.battle.lock_lineup', { retry: lineupLockRetry });
+					return 'locked';
+				}
+			}
+			if (oper([OP.BATTLE_CHALLENGE], '六道茨木_挑战')) {
+				lineupLockRetry = 0;
+				d6jueAnalysisLog('ci.battle.challenge', via ? { via } : {});
+				return 'clicked';
+			}
+			return 'none';
+		};
+
+		// 选怪/选精英后原地快轮询「挑战」，避开主循环一圈空等。
+		const pollBattleChallenge = (): void => {
+			const t0 = now();
+			while (now() - t0 < D6I_SELECT_CHALLENGE_TIMEOUT_MS) {
+				sleep(D6I_SELECT_CHALLENGE_POLL_MS);
+				thisScript.keepScreen();
+				const res = tryBattleChallenge('select_poll');
+				if (res === 'clicked' || res === 'locked') return;
+			}
+		};
+
+		// 开局确定性连跳短轮询（超时即退出由主循环接管）。
+		const pollStartNext = (opIndex: number, name: string, onMatched: () => void): void => {
+			const t0 = now();
+			while (now() - t0 < D6I_START_CHAIN_TIMEOUT_MS) {
+				sleep(D6I_START_CHAIN_POLL_MS);
+				thisScript.keepScreen();
+				if (oper([opIndex], name)) {
+					onMatched();
+					return;
+				}
+			}
+		};
+
 		// ===================== 五、识别链 =====================
 
 		if (huanxiPending) return handleHuanxiPending();
@@ -1436,18 +1623,24 @@ export class Func324 implements IFuncOrigin {
 			return true;
 		}
 		if (oper([OP.START], '六道茨木_入口开启')) {
-			startRun();
-			d6jueAnalysisLog('ci.start.entry', { times });
+			d6jueAnalysisLog('ci.start.entry', {});
 			return true;
 		}
-		// 试炼式神默认已选中：直接点「确定」，不点式神卡。
+		// 试炼式神默认已选中：直接点「确定」，并原地短轮询「开启 x60」。
 		if (oper([OP.CONFIRM_SHIKIGAMI], '六道茨木_确定试炼式神')) {
 			d6jueAnalysisLog('ci.start.confirm_shikigami', {});
+			pollStartNext(OP.START_DEPLOY, '六道茨木_上阵开启', () => {
+				startRun();
+				d6jueAnalysisLog('ci.start.deploy', { times, via: 'start_poll' });
+			});
 			return true;
 		}
-		// 法器三选一：固定最左「金刚杵」（视频选择）。
+		// 法器三选一：固定最左「金刚杵」（视频选择），并原地短轮询初始技能。
 		if (oper([OP.WEAPON_PICK], '六道茨木_法器-金刚杵')) {
 			d6jueAnalysisLog('ci.start.weapon', {});
+			pollStartNext(OP.INIT_SKILL, '六道茨木_初始技能-大妖威势', () => {
+				d6jueAnalysisLog('ci.start.skill', { via: 'start_poll' });
+			});
 			return true;
 		}
 		// 初始技能三选一：固定最右「大妖威势」（视频选择）。
@@ -1549,30 +1742,7 @@ export class Func324 implements IFuncOrigin {
 		bossStartTime = 0;
 
 		// ---- 挑战：先于精英/选怪判定（选中后标题仍在，但挑战按钮已出现）----
-		// 战斗前若未勾选「锁定阵容」（且确认非已锁态），先勾选锁定阵容再点挑战；
-		// 最多尝试 2 次，避免异常界面卡死。
-		if (detect(OP.BATTLE_CHALLENGE, '六道茨木_挑战检测')) {
-			const lineupUnlocked = detect(OP.BATTLE_LINEUP_UNLOCKED, '六道茨木_锁定阵容_未锁')
-				&& !detect(OP.BATTLE_LINEUP_LOCKED, '六道茨木_锁定阵容_已锁');
-			if (lineupUnlocked) {
-				const lockGap = now() - lastLineupLockTime;
-				if (lastLineupLockTime > 0 && lockGap < 800) {
-					return true;
-				}
-				if (lineupLockRetry < 2 && oper([OP.BATTLE_LINEUP_UNLOCKED], '六道茨木_勾选锁定阵容')) {
-					lastLineupLockTime = now();
-					lineupLockRetry++;
-					log(`战斗前勾选锁定阵容（第${lineupLockRetry}次）`);
-					d6jueAnalysisLog('ci.battle.lock_lineup', { retry: lineupLockRetry });
-					return true;
-				}
-			}
-			if (oper([OP.BATTLE_CHALLENGE], '六道茨木_挑战')) {
-				lineupLockRetry = 0;
-				d6jueAnalysisLog('ci.battle.challenge', {});
-				return true;
-			}
-		}
+		if (tryBattleChallenge() !== 'none') return true;
 
 		// ---- 混沌之屿-幸运宝匣：直接离开（不参与）----
 		// 必须放在混沌精英之前：两者左上都是「混沌之屿」，宝匣界面没有右下「挑战」，
@@ -1592,12 +1762,14 @@ export class Func324 implements IFuncOrigin {
 		// ---- 混沌之屿：精英 ----
 		if (oper([OP.CHAOS_ELITE], '六道茨木_混沌_精英')) {
 			d6jueAnalysisLog('ci.chaos.elite', {});
+			pollBattleChallenge();
 			return true;
 		}
 
 		// ---- 鏖战之屿：选择怪物 ----
 		if (oper([OP.BATTLE_SELECT_MONSTER], '六道茨木_鏖战_选择怪物')) {
 			d6jueAnalysisLog('ci.battle.select_monster', {});
+			pollBattleChallenge();
 			return true;
 		}
 

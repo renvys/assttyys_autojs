@@ -152,6 +152,19 @@ const REGION_H = DEFAULT_REGION_H;
 const CANDIDATE_MIN_GOLD = 140;
 /** 候选图标非极大值抑制半径（像素中心距离） */
 const CANDIDATE_NMS_RADIUS = 20;
+/**
+ * 定位针出现的纵向范围（小地图区域高度的下 36%）。
+ * 找到定位针的 findPin 与亮/暗阈值统计共用同一比例。
+ */
+const PIN_BAND_RATIO = 0.64;
+/**
+ * 图标模板单遍 NCC 的搜索半径与局部灰度块半径。
+ * 候选中心来自金色像素重心，会被小地图上的路径连线/相邻光效拉偏；净佛刹实测候选中心
+ * 落在图标中心上方 5px（1092,133 vs 1090,138），±3 搜不到峰，会导致强模板被判成 unknown。
+ * 灰度块半径 17 → 34px，容纳 24x24 模板后正好留出 ±5。
+ */
+const TEMPLATE_SEARCH_RADIUS = 5;
+const TEMPLATE_PATCH_HALF_SPAN = 17;
 /** 亮/暗判定：金色像素平均亮度默认阈值 */
 const BRIGHT_MEAN_DEFAULT = 150;
 /** 亮/暗判定：自适应阈值的允许范围，避免把亮色簇内部差异误当分界 */
@@ -194,7 +207,10 @@ const SHAPE_MIN_SCORE = 0.18;
 const SHAPE_MIN_COVERAGE = 0.7;
 /** 宁息/绽放形状补判：两者分数差下限，避免模棱两可时误判 */
 const SHAPE_MIN_MARGIN = 0.015;
-// 定位针颜色（亮黄色，内联在 findPin）：r > 205 && g > 160 && b < 210 && (r - b) > 45 && (g - b) > 25
+/** 定位针颜色（亮黄色）：findPin 的像素判据 */
+function isPinYellow(r: number, g: number, b: number): boolean {
+	return r > 205 && g > 160 && b < 210 && r - b > 45 && g - b > 25;
+}
 // 岛屿图标颜色（金色，内联在 buildGoldIntegral/nodeBrightness/goldCentroid）：r > 85 && g > 65 && b < 205 && (r - b) > 18 && (g - b) > 8 && r >= g - 18
 
 interface RawIconTemplate {
@@ -510,7 +526,7 @@ function goldCentroid(img: DevImage, devX: number, devY: number, radius = 15): {
 	return { x: sx / n + activeRegion.x0, y: sy / n + activeRegion.y0 };
 }
 
-/** 仅为单个候选节点提取局部灰度块（覆盖 24x24 模板与 ±3 搜索半径，约 30x30 像素） */
+/** 仅为单个候选节点提取局部灰度块（覆盖 24x24 模板与 TEMPLATE_SEARCH_RADIUS 搜索半径，默认约 34x34 像素） */
 function buildNodeGrayPatch(img: DevImage, devCx: number, devCy: number, halfSpan = 15): LocalGrayPatch {
 	const lcx = localIndexX(devCx);
 	const lcy = localIndexY(devCy);
@@ -708,7 +724,7 @@ function findPin(img: DevImage): D6MapPin | null {
 	const x0 = activeRegion.x0;
 	const x1 = activeRegion.x1;
 	// 只在区域下方约 36% 扫描定位针，避免把上方亮金图标误当定位针
-	const y0 = activeRegion.y0 + Math.floor(regionH * 0.64);
+	const y0 = activeRegion.y0 + Math.floor(regionH * PIN_BAND_RATIO);
 	const y1 = activeRegion.y1;
 	const w = x1 - x0 + 1;
 	const h = y1 - y0 + 1;
@@ -726,7 +742,7 @@ function findPin(img: DevImage): D6MapPin | null {
 			const g = rgba[si + 1];
 			const b = rgba[si + 2];
 			si += 4;
-			if (r > 205 && g > 160 && b < 210 && r - b > 45 && g - b > 25) {
+			if (isPinYellow(r, g, b)) {
 				mask[rowOff + x] = 1;
 				pinPixels++;
 			}
@@ -784,9 +800,9 @@ function findPin(img: DevImage): D6MapPin | null {
  * 1. 内联金色积分图查询找候选，步长 2；
  * 2. 先算每个候选的平均亮度，只保留亮色（可进入）节点；
  * 3. 亮色节点按行分组，只取最上面一排（当前节点徽记在下方）；
- * 4. 仅对这一排按需提取 30×30 局部灰度并做单遍 NCC：
- *    先对每个模板做 3×3 粗搜（-3/0/3）排名；若第一名高置信且领先明显，
- *    只对第一名在最佳粗搜点周围 ±2 精搜；否则对前两名做完整 ±3 精搜（跳过已算粗搜点）。
+ * 4. 仅对这一排按需提取 34×34 局部灰度并做单遍 NCC：
+ *    先对每个模板做 5×5 粗搜（-4/-2/0/2/4）排名；若第一名高置信且领先明显，
+ *    只对第一名在最佳粗搜点周围 ±1 精搜；否则对前两名做完整 ±5 精搜（跳过已算粗搜点）。
  */
 function detectNodes(img: DevImage): D6MapNode[] {
 	const ii = buildGoldIntegral(img);
@@ -874,8 +890,15 @@ function detectNodes(img: DevImage): D6MapNode[] {
 	all.length = 0;
 	for (let i = 0; i < merged.length; i++) all.push(merged[i]);
 
-	// 亮/暗阈值：按所有候选的平均亮度分布自适应
-	const means = all.map(n => n.meanLum).sort((a, b) => a - b);
+	// 亮/暗阈值：按候选的平均亮度分布自适应。
+	// 统计样本剔除定位针所在的底部区域：定位针是亮黄色实心水滴，常常比所有节点都亮，
+	// 混进样本会在它和真实节点之间造出假间隙，把阈值抬到可选节点之上（净佛刹实测：
+	// 定位针 162.6 / 鏖战 141.0，阈值被抬到 151.8 → 整行判暗 → 小地图 0 节点 → 卡图）。
+	// 定位针与被它压住的当前节点都在底部区域，都不可能是下一层可选目标。
+	const statsBottom = activeRegion.y0
+		+ Math.floor((activeRegion.y1 - activeRegion.y0 + 1) * PIN_BAND_RATIO);
+	const stats = all.filter(n => n.cy < statsBottom);
+	const means = (stats.length ? stats : all).map(n => n.meanLum).sort((a, b) => a - b);
 	let brightThreshold = activeBrightDefault;
 	let bestGap = 0;
 	for (let i = 1; i < means.length; i++) {
@@ -919,11 +942,12 @@ function detectNodes(img: DevImage): D6MapNode[] {
 	// 只对这一排做局部灰度提取 + 亮色模板单遍 NCC
 	const templates = ICON_TEMPLATES;
 	const nodes: D6MapNode[] = [];
-	// 偏移 -2/0/2 距 [-3..+3] 内任意整数点都不超过 1px，既覆盖中心 (0,0) 又避免 ±3 跨度过大漏峰
-	const coarseOffsets = [-2, 0, 2];
+	// 粗搜步长 2：覆盖 [-4..+4]，任意整数偏移距最近粗搜点不超过 1px；
+	// ±4 让随后 ±1 精搜能贴到 TEMPLATE_SEARCH_RADIUS 的边缘
+	const coarseOffsets = [-4, -2, 0, 2, 4];
 	for (let k = 0; k < choiceRow.items.length; k++) {
 		const c = choiceRow.items[k];
-		const patch = buildNodeGrayPatch(img, c.cx, c.cy, 15);
+		const patch = buildNodeGrayPatch(img, c.cx, c.cy, TEMPLATE_PATCH_HALF_SPAN);
 		const coarseRanked: { score: number; ox: number; oy: number; template: IconTemplate }[] = [];
 		for (let t = 0; t < templates.length; t++) {
 			const tpl = templates[t];
@@ -954,10 +978,10 @@ function detectNodes(img: DevImage): D6MapNode[] {
 		};
 		// 先在第一名最佳粗搜点周围 ±1（最多 9 点）做完整 24x24 精搜；
 		// 若已达到高置信 (>=0.90)，直接结束，省掉其余偏移与第二名模板的全量精搜。
-		const fMinDy = Math.max(-3, top0.oy - 1);
-		const fMaxDy = Math.min(3, top0.oy + 1);
-		const fMinDx = Math.max(-3, top0.ox - 1);
-		const fMaxDx = Math.min(3, top0.ox + 1);
+		const fMinDy = Math.max(-TEMPLATE_SEARCH_RADIUS, top0.oy - 1);
+		const fMaxDy = Math.min(TEMPLATE_SEARCH_RADIUS, top0.oy + 1);
+		const fMinDx = Math.max(-TEMPLATE_SEARCH_RADIUS, top0.ox - 1);
+		const fMaxDx = Math.min(TEMPLATE_SEARCH_RADIUS, top0.ox + 1);
 		for (let dy = fMinDy; dy <= fMaxDy; dy++) {
 			for (let dx = fMinDx; dx <= fMaxDx; dx++) {
 				const score = nccScorePatch(patch, top0.template, c.cx + dx, c.cy + dy);
@@ -968,17 +992,17 @@ function detectNodes(img: DevImage): D6MapNode[] {
 		}
 		if (best.score < 0.90) {
 			// 先在第二名模板的最佳粗搜点周围 ±1（最多 9 点）做快速精搜：
-			// 混沌/宁息常落在 0.80~0.89，这样只需 9+9=18 次 NCC，避免动辄 98 次全量 ±3 精搜。
+			// 混沌/宁息常落在 0.80~0.89，这样只需 9+9=18 次 NCC，避免动辄上百次全量精搜。
 			let sMinDy = 0;
 			let sMaxDy = -1;
 			let sMinDx = 0;
 			let sMaxDx = -1;
 			if (coarseRanked.length > 1) {
 				const top1 = coarseRanked[1];
-				sMinDy = Math.max(-3, top1.oy - 1);
-				sMaxDy = Math.min(3, top1.oy + 1);
-				sMinDx = Math.max(-3, top1.ox - 1);
-				sMaxDx = Math.min(3, top1.ox + 1);
+				sMinDy = Math.max(-TEMPLATE_SEARCH_RADIUS, top1.oy - 1);
+				sMaxDy = Math.min(TEMPLATE_SEARCH_RADIUS, top1.oy + 1);
+				sMinDx = Math.max(-TEMPLATE_SEARCH_RADIUS, top1.ox - 1);
+				sMaxDx = Math.min(TEMPLATE_SEARCH_RADIUS, top1.ox + 1);
 				for (let dy = sMinDy; dy <= sMaxDy; dy++) {
 					for (let dx = sMinDx; dx <= sMaxDx; dx++) {
 						const score = nccScorePatch(patch, top1.template, c.cx + dx, c.cy + dy);
@@ -988,7 +1012,7 @@ function detectNodes(img: DevImage): D6MapNode[] {
 					}
 				}
 			}
-			// 仅当分数仍偏低（<0.78，接近未知/边界样本）时才补跑 top-2 其余 ±3 偏移兜底
+			// 仅当分数仍偏低（<0.78，接近未知/边界样本）时才补跑 top-2 其余偏移兜底
 			if (best.score < 0.78) {
 				const refineCount = Math.min(2, coarseRanked.length);
 				for (let r = 0; r < refineCount; r++) {
@@ -997,8 +1021,8 @@ function detectNodes(img: DevImage): D6MapNode[] {
 					const skipMaxDy = r === 0 ? fMaxDy : sMaxDy;
 					const skipMinDx = r === 0 ? fMinDx : sMinDx;
 					const skipMaxDx = r === 0 ? fMaxDx : sMaxDx;
-					for (let dy = -3; dy <= 3; dy++) {
-						for (let dx = -3; dx <= 3; dx++) {
+					for (let dy = -TEMPLATE_SEARCH_RADIUS; dy <= TEMPLATE_SEARCH_RADIUS; dy++) {
+						for (let dx = -TEMPLATE_SEARCH_RADIUS; dx <= TEMPLATE_SEARCH_RADIUS; dx++) {
 							if (dy >= skipMinDy && dy <= skipMaxDy && dx >= skipMinDx && dx <= skipMaxDx) continue;
 							const score = nccScorePatch(patch, tpl, c.cx + dx, c.cy + dy);
 							if (score > best.score) {
@@ -1073,6 +1097,7 @@ export function analyzeD6Map(
 
 /**
  * 在指定网格中心匹配图标，不以亮度筛候选，供净佛刹读取暗行。
+ * 使用与 detectNodes 相同的粗搜(12×12) + top-2 局部精搜策略，减少 Rhino 端全量 24×24 NCC 次数。
  */
 export function readD6MapIcons(
 	image: D6MapImageData,
@@ -1082,18 +1107,80 @@ export function readD6MapIcons(
 	applyAnalyzeOptions(region);
 	const img = buildDevImage(image);
 	if (!img) return [];
+	const templates = ICON_TEMPLATES;
+	const coarseOffsets = [-2, 0, 2];
 	return points.map(({ x, y }) => {
 		const patch = buildNodeGrayPatch(img, x, y, 16);
+		const coarseRanked: { score: number; ox: number; oy: number; template: IconTemplate }[] = [];
+		for (let t = 0; t < templates.length; t++) {
+			const tpl = templates[t];
+			let coarseScore = -2;
+			let bestOx = 0;
+			let bestOy = 0;
+			for (let oy = 0; oy < coarseOffsets.length; oy++) {
+				const dy = coarseOffsets[oy];
+				for (let ox = 0; ox < coarseOffsets.length; ox++) {
+					const dx = coarseOffsets[ox];
+					const match = nccScorePatchCoarse(patch, tpl, x + dx, y + dy);
+					if (match > coarseScore) {
+						coarseScore = match;
+						bestOx = dx;
+						bestOy = dy;
+					}
+				}
+			}
+			coarseRanked.push({ score: coarseScore, ox: bestOx, oy: bestOy, template: tpl });
+		}
+		coarseRanked.sort((a, b) => b.score - a.score);
 		let type: D6MapNodeType = 'unknown';
 		let score = -1;
-		for (const tpl of ICON_TEMPLATES) {
-			for (let dy = -3; dy <= 3; dy++) {
-				for (let dx = -2; dx <= 2; dx++) {
-					const match = nccScorePatch(patch, tpl, x + dx, y + dy);
+		const top0 = coarseRanked[0];
+		const fMinDy = Math.max(-3, top0.oy - 1);
+		const fMaxDy = Math.min(3, top0.oy + 1);
+		const fMinDx = Math.max(-2, top0.ox - 1);
+		const fMaxDx = Math.min(2, top0.ox + 1);
+		for (let dy = fMinDy; dy <= fMaxDy; dy++) {
+			for (let dx = fMinDx; dx <= fMaxDx; dx++) {
+				const match = nccScorePatch(patch, top0.template, x + dx, y + dy);
+				if (match > score) {
+					type = top0.template.type;
+					score = match;
+				}
+			}
+		}
+		if (score < 0.90 && coarseRanked.length > 1) {
+			const top1 = coarseRanked[1];
+			const sMinDy = Math.max(-3, top1.oy - 1);
+			const sMaxDy = Math.min(3, top1.oy + 1);
+			const sMinDx = Math.max(-2, top1.ox - 1);
+			const sMaxDx = Math.min(2, top1.ox + 1);
+			for (let dy = sMinDy; dy <= sMaxDy; dy++) {
+				for (let dx = sMinDx; dx <= sMaxDx; dx++) {
+					const match = nccScorePatch(patch, top1.template, x + dx, y + dy);
 					if (match > score) {
-						type = tpl.type;
+						type = top1.template.type;
 						score = match;
 					}
+				}
+			}
+			if (score < 0.78) {
+				for (let r = 0; r < 2; r++) {
+					const tpl = coarseRanked[r].template;
+					const skipMinDy = r === 0 ? fMinDy : sMinDy;
+					const skipMaxDy = r === 0 ? fMaxDy : sMaxDy;
+					const skipMinDx = r === 0 ? fMinDx : sMinDx;
+					const skipMaxDx = r === 0 ? fMaxDx : sMaxDx;
+					for (let dy = -3; dy <= 3; dy++) {
+						for (let dx = -2; dx <= 2; dx++) {
+							if (dy >= skipMinDy && dy <= skipMaxDy && dx >= skipMinDx && dx <= skipMaxDx) continue;
+							const match = nccScorePatch(patch, tpl, x + dx, y + dy);
+							if (match > score) {
+								type = tpl.type;
+								score = match;
+							}
+						}
+					}
+					if (score >= 0.90) break;
 				}
 			}
 		}

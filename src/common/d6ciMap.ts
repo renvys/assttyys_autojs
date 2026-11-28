@@ -266,6 +266,29 @@ export function planD6CIHuanxi(state: D6CIMapState): { normalMs: number; huanxiM
 	return normalMs - huanxiMs >= D6CI_ROUTE_MIN_SAVING_MS ? { normalMs, huanxiMs, nextType } : null;
 }
 
+const D6CI_SLOTS_BY_COUNT: { [count: number]: readonly D6CIMapSlot[] } = {
+	1: ['single'],
+	2: ['two-left', 'two-right'],
+	3: ['three-left', 'three-center', 'three-right'],
+	4: ['four-1', 'four-2', 'four-3', 'four-4'],
+};
+
+/** 按指定下标构造主地图点击决策（用于两步选路或同类型多节点行精确映射槽位）。 */
+export function pickD6CIMapChoiceByIndex(
+	state: D6CIMapState,
+	index: number,
+): D6CIMapChoice | null {
+	const count = state.reachable.length;
+	const slots = D6CI_SLOTS_BY_COUNT[count];
+	if (!slots || index < 0 || index >= count) return null;
+	return {
+		target: state.reachable[index],
+		index,
+		count,
+		slot: slots[index],
+	};
+}
+
 /** 槽位名 → 324 OP.MAP_SLOTS 的 oper 下标；-1 表示无对应点击区 */
 export function d6ciMapSlotIndex(slot: D6CIMapSlot): number {
 	return D6CI_MAP_SLOTS.indexOf(slot);
