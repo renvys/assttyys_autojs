@@ -26,7 +26,7 @@
  * 注意：本模块只做纯像素计算，不依赖 Auto.js / DOM / Node，方便离线验证。
  */
 
-export type D6MapNodeType = '鏖战' | '混沌' | '神秘' | '宁息' | '绽放' | 'unknown';
+export type D6MapNodeType = '鏖战' | '混沌' | '神秘' | '宁息' | '绽放' | '淬炼' | 'unknown';
 
 export interface D6MapImageData {
 	width: number;
@@ -101,6 +101,36 @@ export interface D6MapChoice {
  */
 export const D6_MINIMAP_DEV_REGION = { x0: 1060, y0: 0, x1: 1270, y1: 235 } as const;
 
+/** 小地图识别区域（开发坐标，含边界）；不同六道地图可以传自己的区域 */
+export interface D6MinimapRegion {
+	x0: number;
+	y0: number;
+	x1: number;
+	y1: number;
+}
+
+/**
+ * analyzeD6Map 的可选参数。
+ * 兼容旧用法：第二个参数也可以直接传 D6MinimapRegion。
+ */
+export interface D6MinimapOptions {
+	region?: D6MinimapRegion;
+	/** 亮/暗判定默认阈值；净佛刹图标整体偏暗，需要比孔雀国的 150 低 */
+	brightMeanDefault?: number;
+	brightMeanMin?: number;
+	brightMeanMax?: number;
+}
+
+/**
+ * 当前识别区域。
+ * analyzeD6Map 每次调用前写入：不传 region 时用孔雀国默认区域，
+ * 传入时用调用方区域（如六道茨木的净佛刹）。
+ */
+let activeRegion: D6MinimapRegion = D6_MINIMAP_DEV_REGION;
+
+const DEFAULT_REGION_W = D6_MINIMAP_DEV_REGION.x1 - D6_MINIMAP_DEV_REGION.x0 + 1;
+const DEFAULT_REGION_H = D6_MINIMAP_DEV_REGION.y1 - D6_MINIMAP_DEV_REGION.y0 + 1;
+
 /** 主地图固定选择位顺序，与 323 OP.MAP_SLOTS（operator[8].oper）的下标一一对应 */
 export const D6_MAP_SLOTS: D6MapSlot[] = [
 	'single',
@@ -115,8 +145,8 @@ export const D6_MAP_SLOTS: D6MapSlot[] = [
 	'four-4',
 ];
 
-const REGION_W = D6_MINIMAP_DEV_REGION.x1 - D6_MINIMAP_DEV_REGION.x0 + 1;
-const REGION_H = D6_MINIMAP_DEV_REGION.y1 - D6_MINIMAP_DEV_REGION.y0 + 1;
+const REGION_W = DEFAULT_REGION_W;
+const REGION_H = DEFAULT_REGION_H;
 
 /** 候选图标：26x26 范围内金色像素数下限（真实图标约 160~370，路径/定位针约 60~135） */
 const CANDIDATE_MIN_GOLD = 140;
@@ -129,6 +159,33 @@ const BRIGHT_MEAN_MIN = 135;
 const BRIGHT_MEAN_MAX = 160;
 /** 亮/暗判定：亮度分布最大间隙小于该值时使用默认阈值 */
 const BRIGHT_GAP_MIN = 18;
+/**
+ * 当前地图使用的亮/暗阈值。
+ * 默认是孔雀国的标定值；净佛刹的图标整体偏暗（如淬炼节点亮度约 145），
+ * 通过 analyzeD6Map 的 options 覆盖，避免单节点行被 150 的默认阈值滤掉。
+ */
+let activeBrightDefault = BRIGHT_MEAN_DEFAULT;
+let activeBrightMin = BRIGHT_MEAN_MIN;
+let activeBrightMax = BRIGHT_MEAN_MAX;
+
+/** 调试捕获：debugD6MapNodes 调用时记录候选/阈值/行，便于排查识别为空 */
+let debugCapture: any = null;
+
+/** 应用 analyzeD6Map 的区域/亮度参数（兼容直接传区域对象） */
+function applyAnalyzeOptions(options?: D6MinimapOptions | D6MinimapRegion): void {
+	if (options && (options as D6MinimapRegion).x0 !== undefined) {
+		activeRegion = options as D6MinimapRegion;
+		activeBrightDefault = BRIGHT_MEAN_DEFAULT;
+		activeBrightMin = BRIGHT_MEAN_MIN;
+		activeBrightMax = BRIGHT_MEAN_MAX;
+		return;
+	}
+	const opt = (options || {}) as D6MinimapOptions;
+	activeRegion = opt.region || D6_MINIMAP_DEV_REGION;
+	activeBrightDefault = opt.brightMeanDefault !== undefined ? opt.brightMeanDefault : BRIGHT_MEAN_DEFAULT;
+	activeBrightMin = opt.brightMeanMin !== undefined ? opt.brightMeanMin : BRIGHT_MEAN_MIN;
+	activeBrightMax = opt.brightMeanMax !== undefined ? opt.brightMeanMax : BRIGHT_MEAN_MAX;
+}
 /** 类型判定：NCC 相似度下限，低于该值记为 unknown（可能是未配置模板的变体） */
 const TYPE_MIN_SCORE = 0.65;
 /** 宁息/绽放形状补判：梯度方向相关分数下限 */
@@ -174,6 +231,8 @@ const RAW_ICON_TEMPLATES: RawIconTemplate[] = [
 	{ key: 'shenmi_bright', type: '神秘', size: 24, data: '1c2c1a1d6edecfd8dee8e6eaddd8d7d6d6d6dbdf4d1818192369215eeaeae8e1b8a2a3c2e2eed7d7d6d6d6841d171919288a82eadbb67836231d1e272f68aad7dcd7db6f1918191f3ec4ead76b29191b19181f1d1c1a266ccbd7dead3518176378dee33d1d181929467e97a2a289521d3bd8d7d5cb8f9fd4a8dd48191b3157bfe3e8dde2dbdbdd6b1925cdc7cee1e277db7f1a2465cfdab0948893adc9c9dc6b191867cfc8c7cb4cbe37184ad5e4973325222256c6c3cf5b18172da5c4cfa62a87201b2352aebfa3301b1b55c0c8c4371b1a2182c6d07a1c4a1b1b1b1b34c9cd85221d6fc5d16e1f1b1a1b52c2cb5c1c351b1b1b1b1c407262232086ceb3331c1b1b1d3bb9c07b1e311a1b1c1c1c1c1e1f1c35b4c14c1b1c1d1e2032b0bd8d23311b1c1c1d1e1d1b1b1b69da671d1c1d1f202139b0b299264d1e1c1f2323211d1a42ce73201c1d1f20212148b4b1974e71221e282c2b251e2b8e7b231f1f20202122256cb2af9f9d90292a34382f26212e402427222323232423308fb5a8b15f9b543842372b2524253187322423242526244baca9a78c2587a54d3f302623252d92742b25232325273098ada8b0491c6fb8a0452824242538b9b351262423243483aea6b26e211e6a92b29d3621212437686b322625273a8ea59dad92201e1f6370a9a2a769302c2a2726282b365ca6ae9fa18c312322234f2f66adaaad897f7566636a7a92b2a8a396632e25262525312b2b4e7080766c778b9999967f5a5c513e2726262625252a2a2b2a293537252728272c282826272726262626252424' },
 	{ key: 'ningxi_bright', type: '宁息', size: 24, data: '7d775c4542434244423f3f597a7b5c433f3c3a3837363838667c6850424443403e3d41597575563f3d3c3e3e3d3b3b395469745b4c42423d3d3f43576d6c513e3d3d41403f3d3c39495b69665547413c3d4046536f7064493d40403e3e3d3c3b424b5a675c4e42436084abb3bbbcbab3a182623f424242423d3f4b585f544d7db2ca4f3f54574b3e71cfb87f54454140413f424d5454504647988d4855554b459d7e3a3f4c433f3e4a4643465d574c45424a644c5251443a4a47433f40516d3d4b474644bce8b37850534b4a515149464b515a6ec4f4cd44444543418df9f9f9dfd3b79ea2a2a2a3bacaf0f6efef963f3e3f403f51aba4adc7eaf9f8eaddf0f2ede7c19bafa0503c414a433f5ad05558883a5863a1b499634646a5447bdf383952d8ac6958653ea1b2414750b3dba3404245cf7a3b61516c45729bd0bba5a1dfa0716075d4e4cd625b79a0cb939db9c8434765cf896dcfdcd3dcd6dad7d7d7d6c9d5d0dcb2599eb24654c6d8d35ac3e05245484a494c4d4c4b485edaa66ff3e3454863b19082cbce4a47434144474a4b46442fd0cd9693a243446a5c4c91d99a4548494647495d7c444241aad165455643454d435dbfd96a46494c494a52af8242424484d3a74f4f49766a415ec6c350474b4b456b92da6345494c6dcecc445149776a4671cbab4248484568bcc8d6515b565062bace684f48504c4ea8ca9649474545bfb89d9f6a955a4e52a1c6984f48484952cbbc814e474583c651a2a7aba0514c4890b3c64c45464889c2ad6a4c465e9e5664b4bbbb805c514e84adb783' },
 	{ key: 'zhanfang_bright', type: '绽放', size: 24, data: '42355950288b786384a0d3d6cfddcfa2876070a02d384a2f4a3dca9a334eb1e3f5d6ac8f8891add6fae5b4502374d03f47425238aef2face5639282752342b3b61c8faf3b7555d40c05048b6fbd0722e25253a89f9af3c27252c6cd3fac74c3e9d44b4f4af3e29262540c4f8addccd672525274cb0f6b85331adfaac412a272528ccdd863467e4db262627283da8f2b27dfac4342e30433f43f1a32e262d8fe6573c442f2d38baf8ceeb694274d9e4edcde46e26262741cac9eaeaca8b4173e4e6934db6dab77b7ab0de68271d2755dab38282aed6b45492ea4d45c4c0322625338fa853cf4595b3392c2c358fcf4f50bd343eb8c12626252634acc9bbc6b2422b2a29268bca4b23832e35a4e24f292a29509b712782b55b2d2b293bd8ba3d28682f2e7ad9a54f216aba968a4199a6bb67353f99e49c332a642f2d2f7bcfe6d7db45306fd7762f3cdad5d6da92392b2a632f2f3885c6b16d9d96659dc1a2637b9e61a5cca8472b296a2f3288cc85392b4387a5832c98a890392c356dd5962d29962f3eabab4b2b2a2b2b81702d988d312b2b2c2bbab43f29bd2540afa32c2e2d2d40bcc7bbbbbb412a2c2c297abe453fd06244b8ba5f44374aa08952943260b342393848a3bd4d5fbcb6578bc1c8ac8aadbe682c2e2d3eb5c19a98c2c0876ca399bf8a3f5f7aafbea2b2642b2d324cb189b5b87b5d3c83ce54b8b67a4e41453b4abc9e462d3b88c73e3639353c68bec2627fb3a3674033373d96bc854483bc9c3f342e3563acb16eb65880b6ac80423d484a83b59cbb8d4f493c347ab7ba7849' },
+	// 淬炼：净佛刹独有类型，取自 adb 实机小地图（flowers/gear 图标，24x24 灰度）
+	{ key: 'quenlian_bright', type: '淬炼', size: 24, data: '44444346474182bcd5d84c428cd2d1d19d4637c7c7b67542434343423e79d4dac7643f4058b7d1b045403f7fc3cfce844443433d75d1dca4413b4142408fd0963e42403a478cd2c942433c69c5c79cb9623c3c3c48abcfb14741413e4b91aaba41444cb9d18a48a1b07748395ab9cec46f403c4da3a85084403d82d1b3554049b7cb8d4a55b1cec97a3c45b9c366374c795979d1793b41415eb5c88a4f72cc903f59cbc06e394139bc824e814d4141414063b6b67454bf7b63b0b086423d4140a4ba744a4141414040393dbc8d4eb8807dbf71403d3b413f6abebb6a4d50545c89633b458277b88aa15a42669e6e4e4c5ebebbbb899cb1bbbbba88979fafbbb69caa8bb3c0bcb89ea0b6b6b66296b8babab59a978ea4b3ac8fa783b1b1b5b39bb3b4b4a33b3c42468e74463f5878ae7e8e4337579855474458aeb4583d434546463e55b08e58a9837dab79494244434146a195393f474d4d496f9ea75d41a772519da97c4b4545434a8a51906b4d5654609ea28d3772aa823656a5a174514b4b41478da492625e54a4a08d445ea3a8a56743549fa3694f5647426ca4a47b487f987d4440589ba6a365404458889e5b6649505b76a491788e5b4343424287a396504143424e5b91915b707e61779b99513a4145443f6a9481424141403d4aa4a4798e886d527d969663413f42414b906843413e45699fa3899b93745946456898988f6860514382404c60628e999b744e9f7c5c4847423a587a9b9d9b8e7e8d7a81959999815c414483604a4a474646433f75989898989898989c865139424444' },
 ];
 
 function decodeTemplate(raw: RawIconTemplate): IconTemplate {
@@ -311,8 +370,8 @@ interface LocalGrayPatch {
  * - 全图不再预计算灰度，只对最终选中的 1~4 个亮节点按需提取 30x30 局部灰度。
  */
 function buildDevImage(image: D6MapImageData): DevImage | null {
-	const w = REGION_W;
-	const h = REGION_H;
+	const w = activeRegion.x1 - activeRegion.x0 + 1;
+	const h = activeRegion.y1 - activeRegion.y0 + 1;
 	const sw = image.width;
 	const sh = image.height;
 	if (!sw || !sh) return null;
@@ -345,11 +404,11 @@ function buildDevImage(image: D6MapImageData): DevImage | null {
 }
 
 function localIndexX(devX: number): number {
-	return devX - D6_MINIMAP_DEV_REGION.x0;
+	return devX - activeRegion.x0;
 }
 
 function localIndexY(devY: number): number {
-	return devY - D6_MINIMAP_DEV_REGION.y0;
+	return devY - activeRegion.y0;
 }
 
 interface GoldIntegral {
@@ -448,7 +507,7 @@ function goldCentroid(img: DevImage, devX: number, devY: number, radius = 15): {
 		}
 	}
 	if (n === 0) return { x: devX, y: devY };
-	return { x: sx / n + D6_MINIMAP_DEV_REGION.x0, y: sy / n + D6_MINIMAP_DEV_REGION.y0 };
+	return { x: sx / n + activeRegion.x0, y: sy / n + activeRegion.y0 };
 }
 
 /** 仅为单个候选节点提取局部灰度块（覆盖 24x24 模板与 ±3 搜索半径，约 30x30 像素） */
@@ -645,15 +704,16 @@ function classifyUnknownShape(
  * 只取面积最大的黄色连通块，避免把下方当前节点图标或文字算进来。
  */
 function findPin(img: DevImage): D6MapPin | null {
-	const x0 = 1060;
-	const x1 = 1270;
-	// 下一行图标底部可能伸到 y≈150，从 152 开始扫描，避免把亮金图标误当定位针
-	const y0 = 152;
-	const y1 = 225;
+	const regionH = activeRegion.y1 - activeRegion.y0 + 1;
+	const x0 = activeRegion.x0;
+	const x1 = activeRegion.x1;
+	// 只在区域下方约 36% 扫描定位针，避免把上方亮金图标误当定位针
+	const y0 = activeRegion.y0 + Math.floor(regionH * 0.64);
+	const y1 = activeRegion.y1;
 	const w = x1 - x0 + 1;
 	const h = y1 - y0 + 1;
-	const lx0 = x0 - D6_MINIMAP_DEV_REGION.x0;
-	const ly0 = y0 - D6_MINIMAP_DEV_REGION.y0;
+	const lx0 = x0 - activeRegion.x0;
+	const ly0 = y0 - activeRegion.y0;
 	const mask = new Uint8Array(w * h);
 	const rgba = img.rgba;
 	const iw = img.w;
@@ -734,11 +794,15 @@ function detectNodes(img: DevImage): D6MapNode[] {
 	const iw = ii.w;
 	const ih = ii.h;
 	const stride = iw + 1;
-	const x0 = D6_MINIMAP_DEV_REGION.x0;
-	const y0 = D6_MINIMAP_DEV_REGION.y0;
+	const x0 = activeRegion.x0;
+	const y0 = activeRegion.y0;
 	const lyMax = ih - 21;
 	const lxMax = iw - 11;
-	const candidates: { x: number; y: number; gold: number }[] = [];
+	// 26×26 的金色像素数是有界整数。分桶保留原先同分时的扫描顺序，避免大量对象排序。
+	const bucketHead = new Int32Array(26 * 26 + 1);
+	const bucketTail = new Int32Array(bucketHead.length);
+	const nextCandidate = new Int32Array(iw * ih + 1);
+	let maxGold = 0;
 	for (let ly = 20; ly <= lyMax; ly += 2) {
 		const gy0 = ly > 13 ? ly - 13 : 0;
 		const gy1 = gy0 + 26 < ih ? gy0 + 26 : ih;
@@ -748,22 +812,30 @@ function detectNodes(img: DevImage): D6MapNode[] {
 			const gx0 = lx > 13 ? lx - 13 : 0;
 			const gx1 = gx0 + 26 < iw ? gx0 + 26 : iw;
 			const gold = iiData[rowBot + gx1] - iiData[rowTop + gx1] - iiData[rowBot + gx0] + iiData[rowTop + gx0];
-			if (gold >= CANDIDATE_MIN_GOLD) candidates.push({ x: x0 + lx, y: y0 + ly, gold });
+			if (gold < CANDIDATE_MIN_GOLD) continue;
+			const index = ly * iw + lx + 1;
+			if (bucketTail[gold]) nextCandidate[bucketTail[gold]] = index;
+			else bucketHead[gold] = index;
+			bucketTail[gold] = index;
+			if (gold > maxGold) maxGold = gold;
 		}
 	}
-	candidates.sort((a, b) => b.gold - a.gold);
+
 	const picked: { x: number; y: number; gold: number }[] = [];
-	for (let i = 0; i < candidates.length; i++) {
-		const c = candidates[i];
-		let overlap = false;
-		for (let j = 0; j < picked.length; j++) {
-			const p = picked[j];
-			if (Math.abs(p.x - c.x) <= CANDIDATE_NMS_RADIUS && Math.abs(p.y - c.y) <= CANDIDATE_NMS_RADIUS) {
-				overlap = true;
-				break;
+	for (let gold = maxGold; gold >= CANDIDATE_MIN_GOLD; gold--) {
+		for (let index = bucketHead[gold]; index; index = nextCandidate[index]) {
+			const x = x0 + (index - 1) % iw;
+			const y = y0 + Math.floor((index - 1) / iw);
+			let overlap = false;
+			for (let j = 0; j < picked.length; j++) {
+				const p = picked[j];
+				if (Math.abs(p.x - x) <= CANDIDATE_NMS_RADIUS && Math.abs(p.y - y) <= CANDIDATE_NMS_RADIUS) {
+					overlap = true;
+					break;
+				}
 			}
+			if (!overlap) picked.push({ x, y, gold });
 		}
-		if (!overlap) picked.push(c);
 	}
 
 	interface Candidate {
@@ -784,9 +856,27 @@ function detectNodes(img: DevImage): D6MapNode[] {
 	}
 	if (all.length === 0) return [];
 
+	// 重心回拉可能把同一图标的两个候选拉到一起（NMS 在重心之前做），
+	// 这里按中心距离再合并一次，避免同一图标被当成两个节点导致行内数量/槽位错位。
+	const merged: Candidate[] = [];
+	all.sort((a, b) => b.gold - a.gold);
+	for (let i = 0; i < all.length; i++) {
+		const n = all[i];
+		let dup = false;
+		for (let j = 0; j < merged.length; j++) {
+			if (Math.abs(merged[j].cx - n.cx) <= 24 && Math.abs(merged[j].cy - n.cy) <= 24) {
+				dup = true;
+				break;
+			}
+		}
+		if (!dup) merged.push(n);
+	}
+	all.length = 0;
+	for (let i = 0; i < merged.length; i++) all.push(merged[i]);
+
 	// 亮/暗阈值：按所有候选的平均亮度分布自适应
 	const means = all.map(n => n.meanLum).sort((a, b) => a - b);
-	let brightThreshold = BRIGHT_MEAN_DEFAULT;
+	let brightThreshold = activeBrightDefault;
 	let bestGap = 0;
 	for (let i = 1; i < means.length; i++) {
 		const gap = means[i] - means[i - 1];
@@ -796,9 +886,9 @@ function detectNodes(img: DevImage): D6MapNode[] {
 		}
 	}
 	if (bestGap >= BRIGHT_GAP_MIN) {
-		brightThreshold = Math.max(BRIGHT_MEAN_MIN, Math.min(BRIGHT_MEAN_MAX, brightThreshold));
+		brightThreshold = Math.max(activeBrightMin, Math.min(activeBrightMax, brightThreshold));
 	} else {
-		brightThreshold = BRIGHT_MEAN_DEFAULT;
+		brightThreshold = activeBrightDefault;
 	}
 	const bright = all.filter(n => n.meanLum >= brightThreshold);
 	if (bright.length === 0) return [];
@@ -818,6 +908,13 @@ function detectNodes(img: DevImage): D6MapNode[] {
 	rows.sort((a, b) => a.y - b.y);
 	const choiceRow = rows[0];
 	choiceRow.items.sort((a, b) => a.cx - b.cx);
+	if (debugCapture) {
+		debugCapture.all = all.map(n => ({ x: n.cx, y: n.cy, gold: n.gold, lum: Number(n.meanLum.toFixed(1)) }));
+		debugCapture.threshold = brightThreshold;
+		debugCapture.bright = bright.map(n => ({ x: n.cx, y: n.cy, lum: Number(n.meanLum.toFixed(1)) }));
+		debugCapture.rows = rows.map(r => ({ y: Number(r.y.toFixed(1)), xs: r.items.map(i => i.cx) }));
+		debugCapture.choice = choiceRow.items.map(i => ({ x: i.cx, y: i.cy, lum: Number(i.meanLum.toFixed(1)) }));
+	}
 
 	// 只对这一排做局部灰度提取 + 亮色模板单遍 NCC
 	const templates = ICON_TEMPLATES;
@@ -928,6 +1025,8 @@ function detectNodes(img: DevImage): D6MapNode[] {
 				nodeY = c.cy;
 			}
 		}
+		// NCC 返回 -2 表示 24x24 模板放不进 30x30 局部块（候选贴边），不是有效节点
+		if (best.score <= -1) continue;
 		nodes.push({
 			col: k,
 			x: nodeX,
@@ -947,8 +1046,13 @@ function detectNodes(img: DevImage): D6MapNode[] {
 /**
  * 识别小地图并返回当前可进入的下一层节点。
  * 返回 null 表示没有识别到亮色可选节点。
+ * region 不传时使用孔雀国默认区域；其它六道地图（如净佛刹）传自己的区域。
  */
-export function analyzeD6Map(image: D6MapImageData): D6MapState | null {
+export function analyzeD6Map(
+	image: D6MapImageData,
+	options?: D6MinimapOptions | D6MinimapRegion,
+): D6MapState | null {
+	applyAnalyzeOptions(options);
 	if (!image || !image.data) return null;
 	const img = buildDevImage(image);
 	if (!img) return null;
@@ -965,6 +1069,52 @@ export function analyzeD6Map(image: D6MapImageData): D6MapState | null {
 		nodes,
 		reachable: nodes.slice(),
 	};
+}
+
+/**
+ * 在指定网格中心匹配图标，不以亮度筛候选，供净佛刹读取暗行。
+ */
+export function readD6MapIcons(
+	image: D6MapImageData,
+	region: D6MinimapRegion,
+	points: D6MapPin[],
+): { type: D6MapNodeType; score: number }[] {
+	applyAnalyzeOptions(region);
+	const img = buildDevImage(image);
+	if (!img) return [];
+	return points.map(({ x, y }) => {
+		const patch = buildNodeGrayPatch(img, x, y, 16);
+		let type: D6MapNodeType = 'unknown';
+		let score = -1;
+		for (const tpl of ICON_TEMPLATES) {
+			for (let dy = -3; dy <= 3; dy++) {
+				for (let dx = -2; dx <= 2; dx++) {
+					const match = nccScorePatch(patch, tpl, x + dx, y + dy);
+					if (match > score) {
+						type = tpl.type;
+						score = match;
+					}
+				}
+			}
+		}
+		return { type, score };
+	});
+}
+
+/** 调试用，返回识别候选与定位针。 */
+export function debugD6MapNodes(
+	image: D6MapImageData,
+	options?: D6MinimapOptions | D6MinimapRegion,
+): { nodes: D6MapNode[]; pin: D6MapPin | null } | null {
+	applyAnalyzeOptions(options);
+	if (!image || !image.data) return null;
+	const img = buildDevImage(image);
+	if (!img) return null;
+	debugCapture = {};
+	const nodes = detectNodes(img);
+	const detail = debugCapture;
+	debugCapture = null;
+	return { nodes, pin: findPin(img), detail } as any;
 }
 
 function slotFor(count: number, index: number): D6MapSlot | null {

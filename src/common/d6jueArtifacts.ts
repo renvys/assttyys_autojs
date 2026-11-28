@@ -45,7 +45,7 @@ export function d6juePruneArtifacts(): void {
 		const shots: string[] = [];
 		const names = files.listDir(base) as string[];
 		for (let i = 0; i < names.length; i++) {
-			if (/^d6jue_.*\.png$/.test(names[i])) shots.push(names[i]);
+			if (/^(?:d6jue|d6ci)_.*\.png$/.test(names[i])) shots.push(names[i]);
 		}
 		if (shots.length > D6_KEEP_SHOTS) {
 			shots.sort((a, b) => shotTime(b) - shotTime(a));

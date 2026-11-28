@@ -2266,6 +2266,95 @@ const multiFindColors: IMultiFindColorsOrigin = {
 			],
 		]
 	},
+	// 六道茨木·净佛刹主地图节点竖排名称。
+	// 直接识别 3D 地图上的「淬炼/神秘/宁息/鏖战/混沌」文字并点击，不依赖右上小地图的行结构；
+	// 取点来自 1280x720 实机截图（adbs / MuMu-20261126-* / d6ci_label_miss），similar 94。
+	'六道茨木_节点_宁息': {
+		region: [left, 1280, 720, 150, 250, 1120, 620],
+		similar: 94,
+		desc: [[1280, 720, [
+			[left, 921, 446, 0xfaf4fa],
+			[left, 907, 441, 0xffeeee],
+			[left, 913, 447, 0xf7f1f1],
+			[left, 917, 457, 0xf6efef],
+			[left, 919, 480, 0xfff2f2],
+			[left, 920, 492, 0xf8f5f5],
+			[left, 911, 475, 0xfef2f6],
+			[left, 908, 410, 0xf2cd81],
+		]]],
+	},
+	'六道茨木_节点_神秘': {
+		region: [left, 1280, 720, 150, 250, 1120, 620],
+		similar: 94,
+		desc: [[1280, 720, [
+			[left, 669, 433, 0xd7cdcb],
+			[left, 657, 434, 0xaba39d],
+			[left, 653, 451, 0xc0b0b3],
+			[left, 652, 419, 0xf0e5e4],
+			[left, 670, 448, 0xceccc8],
+			[left, 662, 443, 0xe8dfde],
+			[left, 667, 406, 0xe5dbd2],
+		]]],
+	},
+	'六道茨木_节点_鏖战': {
+		region: [left, 1280, 720, 150, 250, 1120, 620],
+		similar: 94,
+		desc: [[1280, 720, [
+			[left, 633, 451, 0xd5d6d3],
+			[left, 623, 448, 0xe0d0cc],
+			[left, 617, 432, 0xf8f2f2],
+			[left, 613, 449, 0xdfdfde],
+			[left, 623, 406, 0xa28254],
+			[left, 612, 414, 0x95806d],
+			[left, 633, 414, 0xd1c4c4],
+		]]],
+	},
+	'六道茨木_节点_混沌': {
+		region: [left, 1280, 720, 150, 250, 1120, 620],
+		similar: 94,
+		desc: [
+			[1280, 720, [
+				[left, 377, 432, 0xb0ad9f],
+				[left, 388, 424, 0xddd1d0],
+				[left, 386, 399, 0xe2cfd2],
+				[left, 390, 414, 0xc5bbb8],
+				[left, 379, 413, 0xcdbdb8],
+				[left, 391, 433, 0xf5e7e7],
+				[left, 401, 455, 0xa09251],
+			]],
+			[1280, 720, [
+				[left, 656, 455, 0xdcd0cf],
+				[left, 654, 430, 0xddc9cb],
+				[left, 658, 445, 0xc4b9b7],
+				[left, 647, 444, 0xcdbdb9],
+				[left, 664, 464, 0xd6d4cf],
+				[left, 671, 484, 0xe2d9ca],
+				[left, 664, 430, 0xb1998a],
+			]],
+			[1280, 720, [
+				[left, 716, 417, 0xa7a493],
+				[left, 727, 409, 0xdbcfcf],
+				[left, 725, 384, 0xdbc7c9],
+				[left, 718, 398, 0xcebeb9],
+				[left, 729, 399, 0xc4b9b6],
+				[left, 730, 418, 0xf4e7e6],
+				[left, 745, 446, 0xe9e5d0],
+			]],
+		],
+	},
+	'六道茨木_节点_淬炼': {
+		region: [left, 1280, 720, 150, 250, 1120, 620],
+		similar: 94,
+		desc: [[1280, 720, [
+			[left, 657, 440, 0xcfc3bf],
+			[left, 668, 414, 0xe8dfdc],
+			[left, 666, 439, 0xc5b9b2],
+			[left, 657, 484, 0xd4c6cc],
+			[left, 671, 423, 0xf3e4ed],
+			[left, 651, 472, 0xf8f1f4],
+			[left, 658, 421, 0xd2c5c1],
+		]]],
+	},
 	'返回图标': {
 		region: [left, 1280, 720, 0, 0, 253, 145],
 		desc: [[ // 准备界面、站斗界面的左上角返回图标

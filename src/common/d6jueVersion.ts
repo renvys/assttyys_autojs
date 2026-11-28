@@ -9,6 +9,12 @@
  */
 export const D6_LOGIC_VERSION = 'stepTransition1+clickDist1+buffSimilar1+buffWait4+clickSmall1+mapCache2+stepGuard1+clearedChaos1+twoRight1+buffCont1+huanxiDeduct2+buffFast1+battleFail1+initBuffRight1+mapFast1+settleReal2+buffFast2+postReward1+fastFlow2+refreshGuard1+openIntro2+shopRetry1+bannerFast1+huanxiAll1+mapRefine1+skillUnlock1+chaosWallet1+scaleFix1+logRotate1+shopCamera2+buffWait5+unknownDelay1';
 
+/**
+ * 六道茨木（净佛刹）策略版本号。
+ * 规则与 D6_LOGIC_VERSION 一致：影响识别、取点、冷却或流程策略的改动，提交前同步更新。
+ */
+export const D6CI_LOGIC_VERSION = 'ci_v14_refreshLabel';
+
 let d6DebugModeCached: boolean | null = null;
 
 /**
