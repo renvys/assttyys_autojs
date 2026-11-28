@@ -106,26 +106,37 @@ export const D6CI_MINIMAP_DEV_REGION = { x0: 1072, y0: 14, x1: 1268, y1: 226 } a
 const D6CI_BRIGHT_MEAN_DEFAULT = 135;
 const D6CI_BRIGHT_MEAN_MIN = 125;
 const D6CI_BRIGHT_MEAN_MAX = 148;
+/** 净佛刹只用本图 5 类实机模板：跳过孔雀国的「绽放」与「宁息」旧模板，省去冗余 NCC 与梯度补判。 */
+const D6CI_EXCLUDE_KEYS = ['zhanfang_bright', 'ningxi_bright'];
 
 /**
  * 解析一帧小地图。
  * 复用 d6jueMap 的金色像素聚类 + 亮/暗判定 + 顶部亮行 + NCC 模板分类。
+ * allowHuanxi=false 时：单节点行跳过 lookahead，多节点行只读普通连线可达的暗行列。
  */
-export function analyzeD6CIMap(image: D6MapImageData, withLookahead = false): D6CIMapState | null {
+export function analyzeD6CIMap(
+	image: D6MapImageData,
+	withLookahead = false,
+	allowHuanxi = true,
+): D6CIMapState | null {
 	const state = analyzeD6Map(image, {
 		region: D6CI_MINIMAP_DEV_REGION,
 		brightMeanDefault: D6CI_BRIGHT_MEAN_DEFAULT,
 		brightMeanMin: D6CI_BRIGHT_MEAN_MIN,
 		brightMeanMax: D6CI_BRIGHT_MEAN_MAX,
+		excludeKeys: D6CI_EXCLUDE_KEYS,
+		disableShapeFallback: true,
 	});
 	if (!state) return null;
-	// 净佛刹没有「绽放」，d6jueMap 形状补判有时会把低分过渡帧/首领图标误判为绽放，这里统一转回 unknown。
-	// 同时过滤极低分的 unknown 噪点（score < 0.25），避免把描边/光效/首领图标算成一个节点导致槽位错位。
-	const normalized = state.nodes.map(n => (n.type === '绽放' ? { ...n, type: 'unknown' } : n));
-	const kept = normalized.filter(n => !(n.type === 'unknown' && n.score < 0.25));
+	// 过滤极低分的 unknown 噪点（score < 0.32），避免把描边/光效/擦边暗图标/首领图标算成一个节点导致槽位错位。
+	const kept = state.nodes.filter(n => !(n.type === 'unknown' && n.score < 0.32));
 	if (kept.length === 0) return null;
 	const nextRowY = Math.round(kept.reduce((sum, n) => sum + n.y, 0) / kept.length);
-	const ahead = withLookahead ? analyzeD6CILookahead(image, kept) : null;
+	const hasNingxi = kept.some(n => n.type === '宁息');
+	const needAllNextRow = allowHuanxi && !hasNingxi && kept.length < 4;
+	// 单节点行无法选路：仅在可能需要唤息时读取暗行前瞻；不可唤息或单节点宁息直接跳过。
+	const runLookahead = withLookahead && (kept.length > 1 || needAllNextRow);
+	const ahead = runLookahead ? analyzeD6CILookahead(image, kept, needAllNextRow) : null;
 	return {
 		nodes: kept,
 		reachable: kept.slice(),
@@ -154,13 +165,15 @@ export function pickD6CIMapChoice(
 	};
 }
 
-// v6/v8 实测从选岛到回图的典型耗时，混沌按宝匣和精英的样本比例估算。
+// v15~v17 实测从选岛到回图完成的典型耗时（含回图等待）：
+// 神秘 1.5s(n=96) 加 850ms 回图保护后约 2.0s，淬炼 3.8~4.0s，宁息 4.1~4.2s，鏖战 11.7s；
+// 混沌累计 95 次宝匣(2.8s) / 81 次精英(14.1s)，精英占 46%，期望约 8.0s。
 export const D6CI_ISLAND_COST_MS: { [type: string]: number } = {
-	神秘: 2900,
-	宁息: 3800,
-	淬炼: 4200,
-	混沌: 6900,
-	鏖战: 11400,
+	神秘: 2000,
+	淬炼: 4000,
+	宁息: 4200,
+	混沌: 8000,
+	鏖战: 11700,
 };
 
 const D6CI_LOOKAHEAD_X = [1091, 1168, 1244];
@@ -192,8 +205,8 @@ function d6ciLineCoverage(image: D6MapImageData, fromX: number, toX: number): nu
 	return hits / 35;
 }
 
-/** 分别读取下一层节点和普通分支的连线。 */
-function analyzeD6CILookahead(image: D6MapImageData, nodes: D6CIMapNode[]): {
+/** 分别读取下一层节点和普通分支的连线；不需要唤息时只读连线实际可达列。 */
+function analyzeD6CILookahead(image: D6MapImageData, nodes: D6CIMapNode[], needAllNextRow = true): {
 	routes: string[][] | null;
 	nextRowTypes: string[] | null;
 } | null {
@@ -204,18 +217,38 @@ function analyzeD6CILookahead(image: D6MapImageData, nodes: D6CIMapNode[]): {
 		|| nodes.some(n => Math.abs(n.y - 138) > 7 || !D6CI_ISLAND_COST_MS[n.type] || n.score < 0.72)) return null;
 
 	const links: number[][] = [];
+	const linkedColMask = [false, false, false];
 	for (const col of columns) {
 		const next: number[] = [];
 		for (let j = 0; j < D6CI_LOOKAHEAD_X.length; j++) {
 			const coverage = d6ciLineCoverage(image, D6CI_LOOKAHEAD_X[col], D6CI_LOOKAHEAD_X[j]);
-			if (coverage >= 0.8) next.push(j);
-			else if (coverage >= 0.35) return null;
+			if (coverage >= 0.8) {
+				next.push(j);
+				linkedColMask[j] = true;
+			} else if (coverage >= 0.35) {
+				return null;
+			}
 		}
 		if (next.length === 0) return null;
 		links.push(next);
 	}
-	const icons = readD6MapIcons(image, D6CI_MINIMAP_DEV_REGION, D6CI_LOOKAHEAD_X.map(x => ({ x, y: 64 })));
-	const types = icons.map(icon => icon.score >= 0.72 && D6CI_ISLAND_COST_MS[icon.type] ? icon.type : '');
+	const colsToRead: number[] = [];
+	for (let j = 0; j < D6CI_LOOKAHEAD_X.length; j++) {
+		if (needAllNextRow || linkedColMask[j]) colsToRead.push(j);
+	}
+	const icons = readD6MapIcons(
+		image,
+		D6CI_MINIMAP_DEV_REGION,
+		colsToRead.map(col => ({ x: D6CI_LOOKAHEAD_X[col], y: 64 })),
+		{ excludeKeys: D6CI_EXCLUDE_KEYS },
+	);
+	const types = ['', '', ''];
+	for (let k = 0; k < colsToRead.length; k++) {
+		const icon = icons[k];
+		if (icon && icon.score >= 0.72 && D6CI_ISLAND_COST_MS[icon.type]) {
+			types[colsToRead[k]] = icon.type;
+		}
+	}
 	const nextRowTypes = types.filter(type => type);
 	const routes = links.map(next => next.map(col => types[col] || ''));
 	return {
@@ -225,8 +258,8 @@ function analyzeD6CILookahead(image: D6MapImageData, nodes: D6CIMapNode[]): {
 }
 
 const D6CI_ROUTE_MIN_SAVING_MS = 1000;
-// 净佛刹换图待实测，暂按六道觉约 2.5~3s 的上界估算。
-const D6CI_HUANXI_REFRESH_MS = 3000;
+// v17 实测 34 次唤息 click→ready 均耗 3380ms（跳过暗行 lookahead 后约 3.0~3.4s）。
+const D6CI_HUANXI_REFRESH_MS = 3400;
 
 function getD6CIRouteCosts(state: D6CIMapState): number[] | null {
 	const { lookahead, reachable } = state;

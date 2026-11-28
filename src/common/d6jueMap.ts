@@ -119,6 +119,10 @@ export interface D6MinimapOptions {
 	brightMeanDefault?: number;
 	brightMeanMin?: number;
 	brightMeanMax?: number;
+	/** 跳过当前地图不需要的模板 key（如净佛刹跳过绽放和孔雀国宁息模板），减少 NCC 次数并防误判 */
+	excludeKeys?: string[];
+	/** 禁用梯度形状补判（当前地图全类型都有精确 NCC 模板时关闭，避免噪点触发慢扫描） */
+	disableShapeFallback?: boolean;
 }
 
 /**
@@ -180,6 +184,8 @@ const BRIGHT_GAP_MIN = 18;
 let activeBrightDefault = BRIGHT_MEAN_DEFAULT;
 let activeBrightMin = BRIGHT_MEAN_MIN;
 let activeBrightMax = BRIGHT_MEAN_MAX;
+let activeExcludeKeys: string[] | null = null;
+let activeDisableShapeFallback = false;
 
 /** 调试捕获：debugD6MapNodes 调用时记录候选/阈值/行，便于排查识别为空 */
 let debugCapture: any = null;
@@ -191,6 +197,8 @@ function applyAnalyzeOptions(options?: D6MinimapOptions | D6MinimapRegion): void
 		activeBrightDefault = BRIGHT_MEAN_DEFAULT;
 		activeBrightMin = BRIGHT_MEAN_MIN;
 		activeBrightMax = BRIGHT_MEAN_MAX;
+		activeExcludeKeys = null;
+		activeDisableShapeFallback = false;
 		return;
 	}
 	const opt = (options || {}) as D6MinimapOptions;
@@ -198,6 +206,8 @@ function applyAnalyzeOptions(options?: D6MinimapOptions | D6MinimapRegion): void
 	activeBrightDefault = opt.brightMeanDefault !== undefined ? opt.brightMeanDefault : BRIGHT_MEAN_DEFAULT;
 	activeBrightMin = opt.brightMeanMin !== undefined ? opt.brightMeanMin : BRIGHT_MEAN_MIN;
 	activeBrightMax = opt.brightMeanMax !== undefined ? opt.brightMeanMax : BRIGHT_MEAN_MAX;
+	activeExcludeKeys = opt.excludeKeys && opt.excludeKeys.length ? opt.excludeKeys : null;
+	activeDisableShapeFallback = !!opt.disableShapeFallback;
 }
 /** 类型判定：NCC 相似度下限，低于该值记为 unknown（可能是未配置模板的变体） */
 const TYPE_MIN_SCORE = 0.65;
@@ -249,6 +259,8 @@ const RAW_ICON_TEMPLATES: RawIconTemplate[] = [
 	{ key: 'zhanfang_bright', type: '绽放', size: 24, data: '42355950288b786384a0d3d6cfddcfa2876070a02d384a2f4a3dca9a334eb1e3f5d6ac8f8891add6fae5b4502374d03f47425238aef2face5639282752342b3b61c8faf3b7555d40c05048b6fbd0722e25253a89f9af3c27252c6cd3fac74c3e9d44b4f4af3e29262540c4f8addccd672525274cb0f6b85331adfaac412a272528ccdd863467e4db262627283da8f2b27dfac4342e30433f43f1a32e262d8fe6573c442f2d38baf8ceeb694274d9e4edcde46e26262741cac9eaeaca8b4173e4e6934db6dab77b7ab0de68271d2755dab38282aed6b45492ea4d45c4c0322625338fa853cf4595b3392c2c358fcf4f50bd343eb8c12626252634acc9bbc6b2422b2a29268bca4b23832e35a4e24f292a29509b712782b55b2d2b293bd8ba3d28682f2e7ad9a54f216aba968a4199a6bb67353f99e49c332a642f2d2f7bcfe6d7db45306fd7762f3cdad5d6da92392b2a632f2f3885c6b16d9d96659dc1a2637b9e61a5cca8472b296a2f3288cc85392b4387a5832c98a890392c356dd5962d29962f3eabab4b2b2a2b2b81702d988d312b2b2c2bbab43f29bd2540afa32c2e2d2d40bcc7bbbbbb412a2c2c297abe453fd06244b8ba5f44374aa08952943260b342393848a3bd4d5fbcb6578bc1c8ac8aadbe682c2e2d3eb5c19a98c2c0876ca399bf8a3f5f7aafbea2b2642b2d324cb189b5b87b5d3c83ce54b8b67a4e41453b4abc9e462d3b88c73e3639353c68bec2627fb3a3674033373d96bc854483bc9c3f342e3563acb16eb65880b6ac80423d484a83b59cbb8d4f493c347ab7ba7849' },
 	// 淬炼：净佛刹独有类型，取自 adb 实机小地图（flowers/gear 图标，24x24 灰度）
 	{ key: 'quenlian_bright', type: '淬炼', size: 24, data: '44444346474182bcd5d84c428cd2d1d19d4637c7c7b67542434343423e79d4dac7643f4058b7d1b045403f7fc3cfce844443433d75d1dca4413b4142408fd0963e42403a478cd2c942433c69c5c79cb9623c3c3c48abcfb14741413e4b91aaba41444cb9d18a48a1b07748395ab9cec46f403c4da3a85084403d82d1b3554049b7cb8d4a55b1cec97a3c45b9c366374c795979d1793b41415eb5c88a4f72cc903f59cbc06e394139bc824e814d4141414063b6b67454bf7b63b0b086423d4140a4ba744a4141414040393dbc8d4eb8807dbf71403d3b413f6abebb6a4d50545c89633b458277b88aa15a42669e6e4e4c5ebebbbb899cb1bbbbba88979fafbbb69caa8bb3c0bcb89ea0b6b6b66296b8babab59a978ea4b3ac8fa783b1b1b5b39bb3b4b4a33b3c42468e74463f5878ae7e8e4337579855474458aeb4583d434546463e55b08e58a9837dab79494244434146a195393f474d4d496f9ea75d41a772519da97c4b4545434a8a51906b4d5654609ea28d3772aa823656a5a174514b4b41478da492625e54a4a08d445ea3a8a56743549fa3694f5647426ca4a47b487f987d4440589ba6a365404458889e5b6649505b76a491788e5b4343424287a396504143424e5b91915b707e61779b99513a4145443f6a9481424141403d4aa4a4798e886d527d969663413f42414b906843413e45699fa3899b93745946456898988f6860514382404c60628e999b744e9f7c5c4847423a587a9b9d9b8e7e8d7a81959999815c414483604a4a474646433f75989898989898989c865139424444' },
+	// 宁息（净佛刹）：取自 MuMu-20261126-215400-599 实机小地图（24x24 灰度），补齐暗行 lookahead 与免梯度补判直配
+	{ key: 'ningxi_ci_bright', type: '宁息', size: 24, data: '49494a57ddf9f9f2eee3d8d2d1d1d0d8e5eaf8f0efca5c484b4b4b456ea47a9dc4f3f4f0d4d9eee6e2c88971aa614448707d5044b88a51a04c435881bbb3774c466c7d479594405388f3b387785373bd584c4c8fe3d77a4a496cb05547738ebc506f7ad4d1dcdcceaa8179bcdbd9a86482a9cccec1c6cd7b4d56a4b1417be0cdd5dedecfc8c8d4d5d2cfd2e2655abe904b64cddc7981df8a4d4b4e4d4c4d4c4d4a4a9ee289abe1c24a4d738455bdd1774b4a4a4a4a4a4f4c48448bd5b86980714a4c7f4e66d9bf644a4a4a4a4d55895e484873c9c25149654c60494ba2d5ad544a4b4a4b5d7aa858484856c3cd84484553c54949b6bc954b4a4a4768a5b59f4e484848b7cc97494651784a59c0c67c484a4860adc8ca8f5481484988cfab5c47514b4c89bbcb6a4a4a4885cc848b74c157494a62cdb66b484c4a509eb8b5594b4a5aa6616ec3afc54c494a48c6b77f474b4b62adb5974b4c49997654a7c0ada1675e4b46b1adb14a555670afb66d4d4d4cb2548cb86384ab9f4e4d4e8db2b85b51b3bcafb75d4e4b4c60507d59659a54434a4c4f6fbaa6c75156afb0b14d4b4c4e4d505d69514a484646474b59a9adb0595c75aab152507e8c8a8c9195908b87868b673f5aafa46a64635661acad8e999fa3a8a5a4a4a4a0a0a49883b39c6160685b514a599eb5a29f9b97999b9b9b9d9e9da2ae94514f595e534b4a4a526c8a9aa3a7a3a1a1a2a6a290895e4c494850544b4b4a4b4d4f546771798a928d857c6e534d4b494a494b4c4c4b4a4a4c505254535e90c09160514f4f4d4c4848484b' },
 ];
 
 function decodeTemplate(raw: RawIconTemplate): IconTemplate {
@@ -940,11 +952,22 @@ function detectNodes(img: DevImage): D6MapNode[] {
 	}
 
 	// 只对这一排做局部灰度提取 + 亮色模板单遍 NCC
-	const templates = ICON_TEMPLATES;
+	const templates = activeExcludeKeys
+		? ICON_TEMPLATES.filter(tpl => activeExcludeKeys!.indexOf(tpl.key) < 0)
+		: ICON_TEMPLATES;
 	const nodes: D6MapNode[] = [];
-	// 粗搜步长 2：覆盖 [-4..+4]，任意整数偏移距最近粗搜点不超过 1px；
-	// ±4 让随后 ±1 精搜能贴到 TEMPLATE_SEARCH_RADIUS 的边缘
-	const coarseOffsets = [-4, -2, 0, 2, 4];
+	// 分层粗搜（步长 2）：
+	// 绝大多数节点偏移在 ±3 以内，先跑内圈 3×3（9 点）；
+	// 仅当最高粗搜分 < 0.80（如净佛刹路径连线把重心拉偏 5px）时再补搜外圈 ±4（16 点），
+	// 保留 ±5 防偏能力的同时把常态粗搜计算量减少 64%。
+	const innerCoarseOffsets = [-2, 0, 2];
+	const outerCoarsePairs = [
+		[-4, -4], [-2, -4], [0, -4], [2, -4], [4, -4],
+		[-4, -2], [4, -2],
+		[-4, 0], [4, 0],
+		[-4, 2], [4, 2],
+		[-4, 4], [-2, 4], [0, 4], [2, 4], [4, 4],
+	];
 	for (let k = 0; k < choiceRow.items.length; k++) {
 		const c = choiceRow.items[k];
 		const patch = buildNodeGrayPatch(img, c.cx, c.cy, TEMPLATE_PATCH_HALF_SPAN);
@@ -954,10 +977,10 @@ function detectNodes(img: DevImage): D6MapNode[] {
 			let coarseScore = -2;
 			let bestOx = 0;
 			let bestOy = 0;
-			for (let oy = 0; oy < coarseOffsets.length; oy++) {
-				const dy = coarseOffsets[oy];
-				for (let ox = 0; ox < coarseOffsets.length; ox++) {
-					const dx = coarseOffsets[ox];
+			for (let oy = 0; oy < innerCoarseOffsets.length; oy++) {
+				const dy = innerCoarseOffsets[oy];
+				for (let ox = 0; ox < innerCoarseOffsets.length; ox++) {
+					const dx = innerCoarseOffsets[ox];
 					const score = nccScorePatchCoarse(patch, tpl, c.cx + dx, c.cy + dy);
 					if (score > coarseScore) {
 						coarseScore = score;
@@ -969,6 +992,22 @@ function detectNodes(img: DevImage): D6MapNode[] {
 			coarseRanked.push({ score: coarseScore, ox: bestOx, oy: bestOy, template: tpl });
 		}
 		coarseRanked.sort((a, b) => b.score - a.score);
+		if (coarseRanked[0].score < 0.80) {
+			for (let r = 0; r < coarseRanked.length; r++) {
+				const item = coarseRanked[r];
+				for (let p = 0; p < outerCoarsePairs.length; p++) {
+					const dx = outerCoarsePairs[p][0];
+					const dy = outerCoarsePairs[p][1];
+					const score = nccScorePatchCoarse(patch, item.template, c.cx + dx, c.cy + dy);
+					if (score > item.score) {
+						item.score = score;
+						item.ox = dx;
+						item.oy = dy;
+					}
+				}
+			}
+			coarseRanked.sort((a, b) => b.score - a.score);
+		}
 		const top0 = coarseRanked[0];
 		let best: { score: number; template: IconTemplate; x: number; y: number } = {
 			score: -2,
@@ -1039,7 +1078,7 @@ function detectNodes(img: DevImage): D6MapNode[] {
 		let shapeScore = 0;
 		let nodeX = best.x;
 		let nodeY = best.y;
-		if (type === 'unknown') {
+		if (type === 'unknown' && !activeDisableShapeFallback) {
 			const shape = classifyUnknownShape(img, c.cx, c.cy);
 			if (shape) {
 				type = shape.type;
@@ -1095,22 +1134,53 @@ export function analyzeD6Map(
 	};
 }
 
+/** 暗行图标空位剪枝：24x24 中心隔行隔列 12x12 灰度方差低于该值说明是纯背景无图标（实测真实图标最小方差 396，空背景 < 144） */
+const ICON_SLOT_MIN_VARIANCE = 180;
+
+function patchCenterVariance(patch: LocalGrayPatch, cx: number, cy: number): number {
+	const ox = localIndexX(cx) - 12 - patch.x0;
+	const oy = localIndexY(cy) - 12 - patch.y0;
+	if (ox < 0 || oy < 0 || ox + 24 > patch.w || oy + 24 > patch.h) return 0;
+	const gray = patch.gray;
+	const pw = patch.w;
+	let sum = 0;
+	let sumSq = 0;
+	for (let y = 0; y < 24; y += 2) {
+		let gi = (oy + y) * pw + ox;
+		for (let x = 0; x < 24; x += 2) {
+			const v = gray[gi];
+			gi += 2;
+			sum += v;
+			sumSq += v * v;
+		}
+	}
+	const mean = sum / 144;
+	return sumSq / 144 - mean * mean;
+}
+
 /**
  * 在指定网格中心匹配图标，不以亮度筛候选，供净佛刹读取暗行。
- * 使用与 detectNodes 相同的粗搜(12×12) + top-2 局部精搜策略，减少 Rhino 端全量 24×24 NCC 次数。
+ * 先做空位灰度方差剪枝（空列 0 次 NCC），再做 12×12 粗搜 + top-2 局部精搜。
  */
 export function readD6MapIcons(
 	image: D6MapImageData,
 	region: D6MinimapRegion,
 	points: D6MapPin[],
+	options?: { excludeKeys?: string[] },
 ): { type: D6MapNodeType; score: number }[] {
 	applyAnalyzeOptions(region);
 	const img = buildDevImage(image);
 	if (!img) return [];
-	const templates = ICON_TEMPLATES;
+	const exclude = options && options.excludeKeys && options.excludeKeys.length ? options.excludeKeys : null;
+	const templates = exclude
+		? ICON_TEMPLATES.filter(tpl => exclude.indexOf(tpl.key) < 0)
+		: ICON_TEMPLATES;
 	const coarseOffsets = [-2, 0, 2];
 	return points.map(({ x, y }) => {
 		const patch = buildNodeGrayPatch(img, x, y, 16);
+		if (patchCenterVariance(patch, x, y) < ICON_SLOT_MIN_VARIANCE) {
+			return { type: 'unknown' as D6MapNodeType, score: 0 };
+		}
 		const coarseRanked: { score: number; ox: number; oy: number; template: IconTemplate }[] = [];
 		for (let t = 0; t < templates.length; t++) {
 			const tpl = templates[t];
@@ -1132,9 +1202,13 @@ export function readD6MapIcons(
 			coarseRanked.push({ score: coarseScore, ox: bestOx, oy: bestOy, template: tpl });
 		}
 		coarseRanked.sort((a, b) => b.score - a.score);
+		const top0 = coarseRanked[0];
+		// 实测真实暗行图标粗搜分 >= 0.496；明显低于 0.35 的背景/杂纹跳过 24x24 精搜。
+		if (top0.score < 0.35) {
+			return { type: 'unknown' as D6MapNodeType, score: top0.score };
+		}
 		let type: D6MapNodeType = 'unknown';
 		let score = -1;
-		const top0 = coarseRanked[0];
 		const fMinDy = Math.max(-3, top0.oy - 1);
 		const fMaxDy = Math.min(3, top0.oy + 1);
 		const fMinDx = Math.max(-2, top0.ox - 1);
@@ -1163,7 +1237,7 @@ export function readD6MapIcons(
 					}
 				}
 			}
-			if (score < 0.78) {
+			if (score < 0.78 && top0.score >= 0.42) {
 				for (let r = 0; r < 2; r++) {
 					const tpl = coarseRanked[r].template;
 					const skipMinDy = r === 0 ? fMinDy : sMinDy;
