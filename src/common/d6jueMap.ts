@@ -123,6 +123,10 @@ export interface D6MinimapOptions {
 	excludeKeys?: string[];
 	/** 禁用梯度形状补判（当前地图全类型都有精确 NCC 模板时关闭，避免噪点触发慢扫描） */
 	disableShapeFallback?: boolean;
+	/** 金色像素亮度下限（0 表示不限制）：在 buildGoldIntegral 与 goldCentroid 中滤除低亮度暗棕背景，避免压过或拉偏亮节点 */
+	goldMinLum?: number;
+	/** 候选中心 X 上限（开发坐标，0 表示不限制）：排除小地图区域右边缘外部亮云海边框冒充候选 */
+	maxCandidateX?: number;
 }
 
 /**
@@ -186,6 +190,8 @@ let activeBrightMin = BRIGHT_MEAN_MIN;
 let activeBrightMax = BRIGHT_MEAN_MAX;
 let activeExcludeKeys: string[] | null = null;
 let activeDisableShapeFallback = false;
+let activeGoldMinLum = 0;
+let activeMaxCandidateX = 0;
 
 /** 调试捕获：debugD6MapNodes 调用时记录候选/阈值/行，便于排查识别为空 */
 let debugCapture: any = null;
@@ -199,6 +205,8 @@ function applyAnalyzeOptions(options?: D6MinimapOptions | D6MinimapRegion): void
 		activeBrightMax = BRIGHT_MEAN_MAX;
 		activeExcludeKeys = null;
 		activeDisableShapeFallback = false;
+		activeGoldMinLum = 0;
+		activeMaxCandidateX = 0;
 		return;
 	}
 	const opt = (options || {}) as D6MinimapOptions;
@@ -208,6 +216,8 @@ function applyAnalyzeOptions(options?: D6MinimapOptions | D6MinimapRegion): void
 	activeBrightMax = opt.brightMeanMax !== undefined ? opt.brightMeanMax : BRIGHT_MEAN_MAX;
 	activeExcludeKeys = opt.excludeKeys && opt.excludeKeys.length ? opt.excludeKeys : null;
 	activeDisableShapeFallback = !!opt.disableShapeFallback;
+	activeGoldMinLum = opt.goldMinLum && opt.goldMinLum > 0 ? opt.goldMinLum : 0;
+	activeMaxCandidateX = opt.maxCandidateX && opt.maxCandidateX > 0 ? opt.maxCandidateX : 0;
 }
 /** 类型判定：NCC 相似度下限，低于该值记为 unknown（可能是未配置模板的变体） */
 const TYPE_MIN_SCORE = 0.65;
@@ -452,6 +462,7 @@ function buildGoldIntegral(img: DevImage): GoldIntegral {
 	const stride = w + 1;
 	const data = new Int32Array(stride * (h + 1));
 	const rgba = img.rgba;
+	const goldMinLum = activeGoldMinLum;
 	let pi = 0;
 	for (let y = 0; y < h; y++) {
 		const prevRow = y * stride;
@@ -462,7 +473,8 @@ function buildGoldIntegral(img: DevImage): GoldIntegral {
 			const g = rgba[pi + 1];
 			const b = rgba[pi + 2];
 			pi += 4;
-			if (r > 85 && g > 65 && b < 205 && r - b > 18 && g - b > 8 && r >= g - 18) {
+			if (r > 85 && g > 65 && b < 205 && r - b > 18 && g - b > 8 && r >= g - 18
+				&& (!goldMinLum || (0.299 * r + 0.587 * g + 0.114 * b) >= goldMinLum)) {
 				rowGold++;
 			}
 			data[curRow + x + 1] = data[prevRow + x + 1] + rowGold;
@@ -517,6 +529,7 @@ function goldCentroid(img: DevImage, devX: number, devY: number, radius = 15): {
 	const xEnd = cx + radius >= img.w ? img.w - 1 : cx + radius;
 	const rgba = img.rgba;
 	const w = img.w;
+	const goldMinLum = activeGoldMinLum;
 	let n = 0;
 	let sx = 0;
 	let sy = 0;
@@ -527,7 +540,8 @@ function goldCentroid(img: DevImage, devX: number, devY: number, radius = 15): {
 			const g = rgba[i + 1];
 			const b = rgba[i + 2];
 			i += 4;
-			if (r > 85 && g > 65 && b < 205 && r - b > 18 && g - b > 8 && r >= g - 18) {
+			if (r > 85 && g > 65 && b < 205 && r - b > 18 && g - b > 8 && r >= g - 18
+				&& (!goldMinLum || (0.299 * r + 0.587 * g + 0.114 * b) >= goldMinLum)) {
 				n++;
 				sx += x;
 				sy += y;
@@ -825,7 +839,7 @@ function detectNodes(img: DevImage): D6MapNode[] {
 	const x0 = activeRegion.x0;
 	const y0 = activeRegion.y0;
 	const lyMax = ih - 21;
-	const lxMax = iw - 11;
+	const lxMax = activeMaxCandidateX > 0 ? Math.min(iw - 11, activeMaxCandidateX - x0) : iw - 11;
 	// 26×26 的金色像素数是有界整数。分桶保留原先同分时的扫描顺序，避免大量对象排序。
 	const bucketHead = new Int32Array(26 * 26 + 1);
 	const bucketTail = new Int32Array(bucketHead.length);
@@ -880,6 +894,7 @@ function detectNodes(img: DevImage): D6MapNode[] {
 		const ccy = Math.round(center.y);
 		const lum = nodeBrightness(img, ccx, ccy);
 		if (lum.gold < 40) continue;
+		if (activeMaxCandidateX > 0 && ccx > activeMaxCandidateX) continue;
 		all.push({ cx: ccx, cy: ccy, gold: c.gold, meanLum: lum.mean });
 	}
 	if (all.length === 0) return [];
@@ -1051,8 +1066,9 @@ function detectNodes(img: DevImage): D6MapNode[] {
 					}
 				}
 			}
-			// 仅当分数仍偏低（<0.78，接近未知/边界样本）时才补跑 top-2 其余偏移兜底
-			if (best.score < 0.78) {
+			// 仅当分数仍偏低（<0.78，接近未知/边界样本）时才补跑 top-2 其余偏移兜底；
+			// 净佛刹等全模板地图（disableShapeFallback=true）对 <0.45 的纯背景/光效假候选跳过 242 次全量 NCC，避免单帧飙到 700~1300ms。
+			if (best.score < 0.78 && (!activeDisableShapeFallback || best.score >= 0.45)) {
 				const refineCount = Math.min(2, coarseRanked.length);
 				for (let r = 0; r < refineCount; r++) {
 					const tpl = coarseRanked[r].template;

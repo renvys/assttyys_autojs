@@ -108,6 +108,13 @@ const D6CI_BRIGHT_MEAN_MIN = 125;
 const D6CI_BRIGHT_MEAN_MAX = 148;
 /** 净佛刹只用本图 5 类实机模板：跳过孔雀国的「绽放」与「宁息」旧模板，省去冗余 NCC 与梯度补判。 */
 const D6CI_EXCLUDE_KEYS = ['zhanfang_bright', 'ningxi_bright'];
+/**
+ * 净佛刹背景与边框过滤：
+ * - 左上角半透明羊皮纸透出云海（lum≈77~87）会以满格金色压过左列亮节点并拉偏重心，lum>=100 可彻底清零同时保留暗节点（lum≈107~114）双峰；
+ * - 区域右缘 x=1265~1268 为小地图外米黄云海，限制候选中心 x<=1253（最右列中心 1244，4 节点行 <=1251），保留右侧 34x34 模板取样空间。
+ */
+const D6CI_GOLD_MIN_LUM = 100;
+const D6CI_MAX_CANDIDATE_X = 1253;
 
 /**
  * 解析一帧小地图。
@@ -126,6 +133,8 @@ export function analyzeD6CIMap(
 		brightMeanMax: D6CI_BRIGHT_MEAN_MAX,
 		excludeKeys: D6CI_EXCLUDE_KEYS,
 		disableShapeFallback: true,
+		goldMinLum: D6CI_GOLD_MIN_LUM,
+		maxCandidateX: D6CI_MAX_CANDIDATE_X,
 	});
 	if (!state) return null;
 	// 过滤极低分的 unknown 噪点（score < 0.32），避免把描边/光效/擦边暗图标/首领图标算成一个节点导致槽位错位。
@@ -165,15 +174,15 @@ export function pickD6CIMapChoice(
 	};
 }
 
-// v15~v17 实测从选岛到回图完成的典型耗时（含回图等待）：
-// 神秘 1.5s(n=96) 加 850ms 回图保护后约 2.0s，淬炼 3.8~4.0s，宁息 4.1~4.2s，鏖战 11.7s；
-// 混沌累计 95 次宝匣(2.8s) / 81 次精英(14.1s)，精英占 46%，期望约 8.0s。
+// v20/v21 非末层完整耗时实测（label_click -> return_wait，叠加 v21 回图收紧与接管宁息余额不足弹窗）：
+// 神秘 1.66s，地图普通宁息 3.35s，淬炼 3.85s，鏖战 11.60s；
+// 混沌累计 87 局 140 次宝匣(2.90s, 52.6%) / 126 次精英(13.47s, 47.4%)，期望 7.90s。
 export const D6CI_ISLAND_COST_MS: { [type: string]: number } = {
-	神秘: 2000,
-	淬炼: 4000,
-	宁息: 4200,
-	混沌: 8000,
-	鏖战: 11700,
+	神秘: 1700,
+	宁息: 3400,
+	淬炼: 3850,
+	混沌: 7900,
+	鏖战: 11600,
 };
 
 const D6CI_LOOKAHEAD_X = [1091, 1168, 1244];
@@ -258,8 +267,9 @@ function analyzeD6CILookahead(image: D6MapImageData, nodes: D6CIMapNode[], needA
 }
 
 const D6CI_ROUTE_MIN_SAVING_MS = 1000;
-// v17 实测 34 次唤息 click→ready 均耗 3380ms（跳过暗行 lookahead 后约 3.0~3.4s）。
-const D6CI_HUANXI_REFRESH_MS = 3400;
+// 唤息刷新（v20 实测 click→confirm ~570ms + 解锁 2450ms ≈ 3000ms）+ 唤息宁息商店（v21 接管余额不足弹窗后 ~3500ms）。
+const D6CI_HUANXI_REFRESH_MS = 3000;
+const D6CI_HUANXI_NINGXI_MS = 3500;
 
 function getD6CIRouteCosts(state: D6CIMapState): number[] | null {
 	const { lookahead, reachable } = state;
@@ -270,15 +280,61 @@ function getD6CIRouteCosts(state: D6CIMapState): number[] | null {
 	});
 }
 
-/** 两步路线至少省 1 秒才覆盖单步选择。 */
+/**
+ * 两条路径两步最小成本完全持平时的副属性比较（返回正数表示 a 优于 b）：
+ * 1. 避开高方差「混沌」（47.4% 概率撞 13.5s 精英）；
+ * 2. 下一层连线出度更多（保留更大 t+2 选路余地）；
+ * 3. 本步自身耗时更短（先走便宜岛，尽早刷新下层视野，如 神秘→淬炼 优于 淬炼→神秘）；
+ * 4. 下一层可达节点平均耗时更低（本步与出度均相同时，次优备选更短的分支胜出）。
+ */
+function compareEqualCostRoutes(state: D6CIMapState, a: number, b: number): number {
+	const { reachable, lookahead } = state;
+	if (!lookahead) return 0;
+	const aChaos = reachable[a].type === '混沌' ? 1 : 0;
+	const bChaos = reachable[b].type === '混沌' ? 1 : 0;
+	if (aChaos !== bChaos) return bChaos - aChaos;
+	const nextA = lookahead[a];
+	const nextB = lookahead[b];
+	if (nextA.length !== nextB.length) return nextA.length - nextB.length;
+	const stepDiff = D6CI_ISLAND_COST_MS[reachable[b].type] - D6CI_ISLAND_COST_MS[reachable[a].type];
+	if (stepDiff !== 0) return stepDiff;
+	const avgA = nextA.reduce((sum, type) => sum + D6CI_ISLAND_COST_MS[type], 0) / nextA.length;
+	const avgB = nextB.reduce((sum, type) => sum + D6CI_ISLAND_COST_MS[type], 0) / nextB.length;
+	return Math.abs(avgA - avgB) > 1e-6 ? avgB - avgA : 0;
+}
+
+/** 两步路线至少省 1 秒才覆盖单步选择；两步最优或同类型持平时按副属性决胜。 */
 export function pickD6CIRouteIndex(state: D6CIMapState, currentIndex: number): number {
 	const costs = getD6CIRouteCosts(state);
 	if (!costs || currentIndex < 0 || currentIndex >= costs.length) return currentIndex;
-	const best = costs.indexOf(Math.min(...costs));
-	return costs[currentIndex] - costs[best] >= D6CI_ROUTE_MIN_SAVING_MS ? best : currentIndex;
+	const bestCost = Math.min(...costs);
+	const canOverride = costs[currentIndex] - bestCost >= D6CI_ROUTE_MIN_SAVING_MS;
+	if (canOverride) {
+		let best = -1;
+		for (let i = 0; i < costs.length; i++) {
+			if (costs[i] !== bestCost) continue;
+			if (best < 0 || compareEqualCostRoutes(state, i, best) > 0) best = i;
+		}
+		return best >= 0 ? best : currentIndex;
+	}
+	// 未触发跨类型覆盖时，仅在同类型节点且两步成本与 currentIndex 持平（或更低）的候选间按副属性择优。
+	const curType = state.reachable[currentIndex].type;
+	let bestSame = currentIndex;
+	for (let i = 0; i < costs.length; i++) {
+		if (i === bestSame || state.reachable[i].type !== curType) continue;
+		if (costs[i] < costs[bestSame]
+			|| (costs[i] === costs[bestSame] && compareEqualCostRoutes(state, i, bestSame) > 0)) {
+			bestSame = i;
+		}
+	}
+	return bestSame;
 }
 
-/** 唤息宁息可接下一层任意节点。无法比较两步时，只在全鏖战行按单步估算。 */
+/**
+ * 唤息宁息可接下一层任意节点。无法比较两步时，只在全鏖战行按单步估算。
+ * 严格劣势拦截：当本行已有非鏖战岛屿且其耗时 <= 下层最优节点(nextType) 时，
+ * 先走该岛、下层再唤息的两步耗时 <= 本层唤息，且白赚下层全图跨线权并避开 3→4 节点行。
+ */
 export function planD6CIHuanxi(state: D6CIMapState): { normalMs: number; huanxiMs: number; nextType: string } | null {
 	const { reachable, nextRowTypes } = state;
 	// 召唤会追加一个节点。已有宁息时保留原路线，避免与召唤出的宁息混淆。
@@ -287,10 +343,14 @@ export function planD6CIHuanxi(state: D6CIMapState): { normalMs: number; huanxiM
 
 	const routeCosts = getD6CIRouteCosts(state);
 	let normalMs = D6CI_ISLAND_COST_MS.鏖战;
-	let huanxiMs = D6CI_HUANXI_REFRESH_MS + D6CI_ISLAND_COST_MS.宁息;
+	let huanxiMs = D6CI_HUANXI_REFRESH_MS + D6CI_HUANXI_NINGXI_MS;
 	let nextType = '';
 	if (routeCosts && nextRowTypes && nextRowTypes.length) {
 		nextType = nextRowTypes.reduce((best, type) => D6CI_ISLAND_COST_MS[type] < D6CI_ISLAND_COST_MS[best] ? type : best);
+		const minCurMs = Math.min(...reachable.map(node => D6CI_ISLAND_COST_MS[node.type]));
+		if (minCurMs < D6CI_ISLAND_COST_MS.鏖战 && minCurMs <= D6CI_ISLAND_COST_MS[nextType]) {
+			return null;
+		}
 		normalMs = Math.min(...routeCosts);
 		huanxiMs += D6CI_ISLAND_COST_MS[nextType];
 	} else if (reachable.some(node => node.type !== '鏖战')) {

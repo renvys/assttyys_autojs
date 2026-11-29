@@ -106,26 +106,29 @@ const D6I_SLOT_CANDIDATES: { [key: string]: number[][] } = {
 	'four-3': [[897, 595], [897, 535]],
 	'four-4': [[1030, 495], [1030, 435]],
 };
-// 离开岛屿/选卡后等镜头稳定，再用同一张新帧确认地图、读图和点击。
-// 按 v17 实测区分：神秘 850ms 避开混沌偶发 shift，淬炼退场镜头回拉较长需 1350ms（1000ms 时 47% 撞 shift）。
-const D6I_MAP_RETURN_CLICK_MIN_MS = 1050;
+// 离开岛屿/选卡/开局选技能后等镜头稳定，再用同一张新帧确认地图、读图和点击。
+// v21 221 局实测：chaos_chest 850ms 偏紧（包揽全部 6 shift / 2 streak=2 / 14 label_miss），回调至 1050ms；
+// mystery(1259次 0 shift/1 settle) 与 ningxi_shop(477次 0 shift/1 settle) 余量充足，各再收紧 150ms。
+const D6I_MAP_RETURN_CLICK_MIN_MS = 950;
 const D6I_MAP_RETURN_MIN_MS_BY_SOURCE: { [source: string]: number } = {
-	mystery: 850,
-	ningxi: 900,
-	chaos_chest: 950,
-	quenlian: 1350,
-	card: 1050,
-	ningxi_shop: 1150,
+	start_skill: 700,
+	mystery: 600,
+	ningxi: 850,
+	chaos_chest: 1050,
+	quenlian: 1050,
+	card: 950,
+	ningxi_shop: 850,
 };
-// 小地图为 2D UI，早于 3D 镜头停稳切到新行：在这些时刻预读小地图，把 ~150~250ms 的计算重叠进回图等待。
+// 小地图为 2D UI，早于 3D 镜头停稳切到新行：在这些时刻预读小地图，把 ~125ms 的计算重叠进回图等待。
 // 醒来后扫 3D 标签若发现与预读小地图不一致，当场重读一次小地图自愈。
 const D6I_MAP_RETURN_READ_MIN_MS_BY_SOURCE: { [source: string]: number } = {
-	mystery: 600,
-	ningxi: 650,
-	chaos_chest: 700,
-	quenlian: 950,
-	card: 750,
-	ningxi_shop: 850,
+	start_skill: 450,
+	mystery: 450,
+	ningxi: 600,
+	chaos_chest: 750,
+	quenlian: 750,
+	card: 700,
+	ningxi_shop: 650,
 };
 // 回图后小地图持续读不出（如跑马灯遮挡/亮度异常）时，超宽限放行给 3D 标签找色，防止卡死 120s。
 const D6I_MAP_RETURN_NULL_GRACE_MS = 1600;
@@ -137,15 +140,22 @@ const D6I_MAP_LABEL_SHIFT_POLL_MS = 150;
 const D6I_HUANXI_TIMEOUT_MS = 6000;
 const D6I_HUANXI_STABLE_MS = 350;
 // 唤息确认后优先用 3D「宁息」标签做跨帧稳定快确认，避免 3→4 节点小地图偶发 unknown 超时 6s。
+// v19b 实测：confirm 后 1586~1791ms 虽 3D 标签已停稳但客户端仍在输入锁定期（0/31 命中，触发 3.1s 冷却）；
+// confirm 后 >=2436ms 全部 45/45 一击即中。因此设 2450ms 解锁门限，并顺延小地图兜底至 3500ms 避免抢跑。
+const D6I_HUANXI_LABEL_MIN_CONFIRM_MS = 2450;
 const D6I_HUANXI_LABEL_STABLE_MS = 160;
 const D6I_HUANXI_LABEL_RADIUS = 14;
-const D6I_HUANXI_MAP_FALLBACK_MS = 2200;
+const D6I_HUANXI_MAP_FALLBACK_MS = 3500;
 const D6I_HUANXI_CONFIRM_RETRY_MS = 800;
 const D6I_HUANXI_CONFIRM_ATTEMPTS = 3;
 const D6I_HUANXI_OCR_ATTEMPTS = 2;
 // 点唤息后弹窗约 200~350ms 出现：原地短轮询确认，省掉回主循环等待的 loopDelay。
 const D6I_HUANXI_CONFIRM_POLL_TRIES = 6;
 const D6I_HUANXI_CONFIRM_POLL_MS = 90;
+// 点进宁息后若万相铃不足会弹出「是否仍要进入宁息之屿？」：原地短轮询秒点「进入」，
+// 不弹窗时检查完全重叠在 ~2.26s 的进商店加载动画里（零额外耗时）。
+const D6I_NINGXI_ENTER_POLL_TRIES = 4;
+const D6I_NINGXI_ENTER_POLL_MS = 80;
 // 选怪/选精英后原地快轮询「挑战」（含锁定阵容检查），避开主循环空等（原均耗 ~1.17s）。
 const D6I_SELECT_CHALLENGE_POLL_MS = 100;
 const D6I_SELECT_CHALLENGE_TIMEOUT_MS = 1400;
@@ -153,9 +163,10 @@ const D6I_SELECT_CHALLENGE_TIMEOUT_MS = 1400;
 const D6I_START_CHAIN_POLL_MS = 100;
 const D6I_START_CHAIN_TIMEOUT_MS = 1400;
 // 结算连跳（获得奖励→通关统计→入口开启）原地短轮询，避开主循环空等。
+// v21 实测统计页退回入口中位 2367ms，原 1800ms 刚好提前超时退回主循环；放宽至 2800ms 让绝大多数原地秒点。
 const D6I_SETTLE_POLL_MS = 100;
 const D6I_SETTLE_STATS_TIMEOUT_MS = 1400;
-const D6I_SETTLE_START_TIMEOUT_MS = 1800;
+const D6I_SETTLE_START_TIMEOUT_MS = 2800;
 // 未知岛屿连续出现多久才提示并暂停点击（过滤转场残影）。
 const D6I_UNKNOWN_NOTIFY_MS = 10000; // TODO(计算)
 const D6I_UNKNOWN_CONT_GAP_MS = 4000; // TODO(计算)
@@ -231,6 +242,7 @@ const OP = {
 	BOSS_BATTLE_HUD_GOLD: 30,
 	SETTLE_DONE_TALL: 31,
 	REWARD_SKIP: 32,
+	NINGXI_ENTER_CONFIRM: 33,
 } as const;
 // 地图阶段的 operator：命中它们不算“离开地图”，标签连点计数不清零。
 const D6I_MAP_PHASE_OPERATORS: { [key: number]: boolean } = {
@@ -847,6 +859,24 @@ export class Func324 implements IFuncOrigin {
 			// 点右侧空白处关闭（避开中间奖励图标）
 			oper: [[center, 1280, 720, 1000, 350, 1150, 480, 400]],
 		},
+		{ // 33 NINGXI_ENTER_CONFIRM: 万相铃不足进入宁息之屿确认弹窗-点「进入」
+			// 跨两局真帧零差异取点（d6ci_ningxi_confirm_1795889669815 / 1795890344638，9 点 0 像素偏差）：
+			// 弹窗米黄底 + 红取消/黄进入按钮 +「大人的万相铃不足，是否仍要进入宁息之屿？」正文黑字与「进入」按钮字；
+			// 全量 513 张负样本（含 4 张其它确认弹窗）0 误报（最近负样本 L1=258），抢在 002_退出结算 500ms 等待前秒点。
+			desc: [1280, 720, [
+				[center, 460, 268, 0xd4bfa5],
+				[center, 799, 268, 0xd9c5ae],
+				[center, 467, 429, 0xda624a],
+				[center, 690, 431, 0xe9b05e],
+				[center, 641, 429, 0xd9c5ae],
+				[center, 526, 300, 0x272420],
+				[center, 823, 305, 0x272420],
+				[center, 470, 338, 0x272420],
+				[center, 737, 427, 0x272420],
+			]],
+			oper: [[center, 1280, 720, 695, 420, 815, 456, 150]],
+			notForCnt: true,
+		},
 	];
 
 	// ===================== 四、主流程 =====================
@@ -894,7 +924,8 @@ export class Func324 implements IFuncOrigin {
 			if (ms >= 120) console.log(line);
 			if (alwaysFile || ms >= 120) perfLogLine(line);
 		};
-		// 仅 DebugPlayer：在兜底/异常帧节流抓一张无损原图，便于补「宁息」标签或排查识别问题。
+		// 仅 DebugPlayer：在兜底/异常帧节流抓一张无损原图，优先从 helperBridge 当前真帧 GetBitmap 落盘，
+		// 避免 images.captureScreen() 在 keepScreen 截屏流下返回旧缓存帧。
 		const saveDebugShot = (reason: string, extra?: { [key: string]: string | number | boolean }): void => {
 			if (!debugMode) return;
 			const ts = now();
@@ -902,14 +933,37 @@ export class Func324 implements IFuncOrigin {
 			if (lastDebugShotTime > 0 && ts - lastDebugShotTime < D6I_DEBUG_SHOT_COOLDOWN_MS) return;
 			lastDebugShotTime = ts;
 			runDebugShotCount++;
+			let bmp: any = null;
+			let wrapped: any = null;
 			let shot: any = null;
 			try {
-				shot = images.captureScreen();
 				const dir = context.getExternalFilesDir(null);
-				if (shot && dir) {
-					const filename = `d6ci_${reason}_${ts}.png`;
-					const shotPath = `${dir.getAbsolutePath()}/${filename}`;
-					images.save(shot, shotPath);
+				if (!dir) return;
+				const filename = `d6ci_${reason}_${ts}.png`;
+				const shotPath = `${dir.getAbsolutePath()}/${filename}`;
+				let saved = false;
+				try {
+					bmp = thisScript.helperBridge && thisScript.helperBridge.helper
+						? thisScript.helperBridge.helper.GetBitmap()
+						: null;
+					if (bmp) {
+						wrapped = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(bmp);
+						if (wrapped) {
+							wrapped.saveTo(shotPath);
+							saved = true;
+						}
+					}
+				} catch (e) {
+					// 回退至 images.captureScreen
+				}
+				if (!saved) {
+					shot = images.captureScreen();
+					if (shot) {
+						images.save(shot, shotPath);
+						saved = true;
+					}
+				}
+				if (saved) {
 					const payload: { [key: string]: string | number | boolean } = { reason, file: filename };
 					if (extra) {
 						for (const key in extra) {
@@ -923,6 +977,16 @@ export class Func324 implements IFuncOrigin {
 			} catch (e) {
 				// 调试抓图失败不影响主流程
 			} finally {
+				try {
+					if (wrapped) wrapped.recycle();
+				} catch (e) {
+					// 忽略回收异常
+				}
+				try {
+					if (bmp) bmp.recycle();
+				} catch (e) {
+					// 忽略回收异常
+				}
 				try {
 					if (shot) shot.recycle();
 				} catch (e) {
@@ -1181,6 +1245,17 @@ export class Func324 implements IFuncOrigin {
 				labels: visibleTypes.join('/'),
 				route,
 			});
+			// 点进宁息时若万相铃不足，弹窗约在 150~350ms 内出现：原地短轮询秒点「进入」，省去回主循环与 002 慢点。
+			if (labelType === '宁息') {
+				for (let attempt = 0; attempt < D6I_NINGXI_ENTER_POLL_TRIES; attempt++) {
+					if (attempt > 0) sleep(D6I_NINGXI_ENTER_POLL_MS);
+					thisScript.keepScreen();
+					if (oper([OP.NINGXI_ENTER_CONFIRM], '六道茨木_宁息余额不足-进入')) {
+						d6jueAnalysisLog('ci.ningxi.enter_confirm', { via: 'label_poll', attempt: attempt + 1 });
+						break;
+					}
+				}
+			}
 			return true;
 		};
 
@@ -1629,25 +1704,32 @@ export class Func324 implements IFuncOrigin {
 			if (pending.confirmClickAt && !dialog && !genericDialog) pending.confirmed = true;
 			const mapSource = detectMapSource();
 			const ningxiKey = '六道茨木_节点_宁息';
-			// 唤息前本行不含宁息：确认后优先用 3D「宁息」标签跨帧稳定快确认，避开 3→4 节点小地图偶发 unknown 超时并省 ~1.2s。
-			// confirmClickAt 在 regionClick(150ms+random) 之后记录，再过 350ms 已距物理按键 >=600ms，安全避开弹窗淡出帧。
+			// 唤息前本行不含宁息：确认后优先用 3D「宁息」标签跨帧稳定快确认，避开 3→4 节点小地图偶发 unknown 超时。
+			// 从 confirmClickAt + (MIN_CONFIRM_MS - 300) 起追踪标签，把剩余解锁等待与 160ms 跨帧稳定合并成一觉，
+			// 严格保证满 D6I_HUANXI_LABEL_MIN_CONFIRM_MS 后才落点点击，避免客户端输入锁定期吞掉点击导致 3.1s 冷却。
 			if (mapSource && pending.confirmed && pending.confirmClickAt > 0
-					&& time - pending.confirmClickAt >= 350
+					&& time - pending.confirmClickAt >= D6I_HUANXI_LABEL_MIN_CONFIRM_MS - 300
 					&& thisScript.multiFindColors[ningxiKey]) {
 				const pt = thisScript.findMultiColor(ningxiKey, undefined, false, true);
 				if (pt) {
-					// 如果上一圈已看到且位移已收敛，直接点击；否则原地短复核最多 2 次等召唤动画停稳。
+					const unlockAt = pending.confirmClickAt + D6I_HUANXI_LABEL_MIN_CONFIRM_MS;
 					let prevPt = pending.labelAt > 0 ? { x: pending.labelX, y: pending.labelY } : pt;
 					let stablePt: { x: number; y: number } | null = null;
 					let stableSource = mapSource;
-					if (pending.labelAt > 0 && time - pending.labelAt >= D6I_HUANXI_LABEL_STABLE_MS
+					if (time >= unlockAt && pending.labelAt > 0 && time - pending.labelAt >= D6I_HUANXI_LABEL_STABLE_MS
 							&& Math.abs(pt.x - prevPt.x) <= D6I_HUANXI_LABEL_RADIUS
 							&& Math.abs(pt.y - prevPt.y) <= D6I_HUANXI_LABEL_RADIUS) {
 						stablePt = pt;
 					} else {
 						prevPt = pt;
+						pending.labelX = pt.x;
+						pending.labelY = pt.y;
+						pending.labelAt = time;
 						for (let check = 0; check < 2; check++) {
-							sleep(D6I_HUANXI_LABEL_STABLE_MS);
+							const waitMs = check === 0
+								? Math.max(D6I_HUANXI_LABEL_STABLE_MS, unlockAt - now())
+								: D6I_HUANXI_LABEL_STABLE_MS;
+							sleep(waitMs);
 							thisScript.keepScreen();
 							const nextSource = detectMapSource();
 							if (!nextSource) {
@@ -1659,7 +1741,8 @@ export class Func324 implements IFuncOrigin {
 								pending.labelAt = 0;
 								break;
 							}
-							if (Math.abs(pt2.x - prevPt.x) <= D6I_HUANXI_LABEL_RADIUS
+							if (now() >= unlockAt
+									&& Math.abs(pt2.x - prevPt.x) <= D6I_HUANXI_LABEL_RADIUS
 									&& Math.abs(pt2.y - prevPt.y) <= D6I_HUANXI_LABEL_RADIUS) {
 								stablePt = pt2;
 								stableSource = nextSource;
@@ -1929,12 +2012,18 @@ export class Func324 implements IFuncOrigin {
 			return false;
 		};
 
+		// 初始技能选中后标记开局进图保护，防止 3D 岛屿右滑过程中拿旧坐标点空。
+		const onInitSkillPicked = (via?: string): void => {
+			d6iMarkMapReturn('start_skill', now());
+			d6jueAnalysisLog('ci.start.skill', via ? { via } : {});
+		};
+
 		// 上阵开启后原地串联：法器三选一 → 初始技能三选一，省掉开局链多次主循环往返。
 		const runStartDeployChain = (): void => {
 			pollStartNext(OP.WEAPON_PICK, '六道茨木_法器-金刚杵', () => {
 				d6jueAnalysisLog('ci.start.weapon', { via: 'start_poll' });
 				pollStartNext(OP.INIT_SKILL, '六道茨木_初始技能-大妖威势', () => {
-					d6jueAnalysisLog('ci.start.skill', { via: 'start_poll' });
+					onInitSkillPicked('start_poll');
 				});
 			});
 		};
@@ -1946,13 +2035,17 @@ export class Func324 implements IFuncOrigin {
 			const idleGap = idleNow - lastProgressTime;
 			if (idleGap >= 10000 && idleNow - lastIdleLogTime >= 10000) {
 				lastIdleLogTime = idleNow;
-				// 正常首领战只跳过调试落盘；宽限结束后恢复诊断，120 秒看门狗仍照常运行。
-				const bossBattle = lastBossClickTime > 0 && idleNow - lastBossClickTime < D6I_BOSS_IDLE_GRACE_MS
+				// 正常首领战宽限期内（~25s 结算，宽限 40s）即使大招动画短暂遮挡左上角 HUD 也不落盘写图，
+				// 省掉每局 ~500ms 磁盘 I/O；超过 40s 恢复落盘诊断，120s 看门狗不受影响。
+				const inBossGrace = lastBossClickTime > 0 && idleNow - lastBossClickTime < D6I_BOSS_IDLE_GRACE_MS;
+				const bossHud = inBossGrace
 					&& (detect(OP.BOSS_BATTLE_HUD, '六道茨木_首领战斗中')
 						|| detect(OP.BOSS_BATTLE_HUD_GOLD, '六道茨木_首领战斗中_经典皮肤'));
-				if (!bossBattle) {
+				if (!bossHud) {
 					d6jueAnalysisLog('ci.idle', { gap: idleGap, settle: settleClickCount, boss: bossClickCount });
-					saveDebugShot('idle', { gap: idleGap });
+					if (!inBossGrace) {
+						saveDebugShot('idle', { gap: idleGap });
+					}
 				}
 			}
 		};
@@ -1988,13 +2081,13 @@ export class Func324 implements IFuncOrigin {
 		if (oper([OP.WEAPON_PICK], '六道茨木_法器-金刚杵')) {
 			d6jueAnalysisLog('ci.start.weapon', {});
 			pollStartNext(OP.INIT_SKILL, '六道茨木_初始技能-大妖威势', () => {
-				d6jueAnalysisLog('ci.start.skill', { via: 'start_poll' });
+				onInitSkillPicked('start_poll');
 			});
 			return true;
 		}
 		// 初始技能三选一：固定最右「大妖威势」（视频选择）。
 		if (oper([OP.INIT_SKILL], '六道茨木_初始技能-大妖威势')) {
-			d6jueAnalysisLog('ci.start.skill', {});
+			onInitSkillPicked();
 			return true;
 		}
 
@@ -2002,6 +2095,12 @@ export class Func324 implements IFuncOrigin {
 		if (oper([OP.QUENLIAN_FIGHT_CANCEL], '六道茨木_淬炼战斗弹窗-取消')) {
 			log('淬炼战斗确认弹窗：点取消');
 			d6jueAnalysisLog('ci.quenlian.fight_cancel', {});
+			return true;
+		}
+
+		// ---- 万相铃不足进入宁息确认弹窗兜底：先于 002_退出结算 快速点「进入」----
+		if (oper([OP.NINGXI_ENTER_CONFIRM], '六道茨木_宁息余额不足-进入')) {
+			d6jueAnalysisLog('ci.ningxi.enter_confirm', {});
 			return true;
 		}
 

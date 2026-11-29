@@ -2268,9 +2268,9 @@ const multiFindColors: IMultiFindColorsOrigin = {
 	},
 	// 六道茨木·净佛刹主地图节点竖排名称。
 	// 直接识别 3D 地图上的「淬炼/神秘/宁息/鏖战/混沌」文字并点击，不依赖右上小地图的行结构；
-	// 取点来自 1280x720 实机截图（adbs / MuMu-20261126-* / d6ci_label_miss），similar 94。
+	// 取点来自 1280x720 实机多帧跨背景稳定字心点（鏖战/混沌/宁息均含深色描边点防天空/太阳误报），similar 94。
 	'六道茨木_节点_宁息': {
-		region: [left, 1280, 720, 150, 250, 1120, 620],
+		region: [left, 1280, 720, 150, 180, 1120, 620],
 		similar: 94,
 		desc: [[1280, 720, [
 			[left, 921, 446, 0xfaf4fa],
@@ -2281,6 +2281,8 @@ const multiFindColors: IMultiFindColorsOrigin = {
 			[left, 920, 492, 0xf8f5f5],
 			[left, 911, 475, 0xfef2f6],
 			[left, 908, 410, 0xf2cd81],
+			[left, 913, 458, 0x6d4924],
+			[left, 916, 495, 0x231506],
 		]]],
 	},
 	'六道茨木_节点_神秘': {
@@ -2297,53 +2299,37 @@ const multiFindColors: IMultiFindColorsOrigin = {
 		]]],
 	},
 	'六道茨木_节点_鏖战': {
-		region: [left, 1280, 720, 150, 250, 1120, 620],
+		region: [left, 1280, 720, 150, 180, 1120, 620],
 		similar: 94,
 		desc: [[1280, 720, [
-			[left, 633, 451, 0xd5d6d3],
-			[left, 623, 448, 0xe0d0cc],
-			[left, 617, 432, 0xf8f2f2],
-			[left, 613, 449, 0xdfdfde],
-			[left, 623, 406, 0xa28254],
-			[left, 612, 414, 0x95806d],
-			[left, 633, 414, 0xd1c4c4],
+			[left, 621, 422, 0x57391d],
+			[left, 623, 402, 0xf4edeb],
+			[left, 625, 405, 0xf8f2f2],
+			[left, 619, 420, 0xcec3bb],
+			[left, 634, 420, 0x684929],
+			[left, 622, 428, 0xf9eef4],
+			[left, 613, 431, 0xf7f7f7],
+			[left, 621, 439, 0x2a1d13],
+			[left, 618, 443, 0xfff2f2],
 		]]],
 	},
 	'六道茨木_节点_混沌': {
-		region: [left, 1280, 720, 150, 250, 1120, 620],
+		region: [left, 1280, 720, 150, 180, 1120, 620],
 		similar: 94,
-		desc: [
-			[1280, 720, [
-				[left, 377, 432, 0xb0ad9f],
-				[left, 388, 424, 0xddd1d0],
-				[left, 386, 399, 0xe2cfd2],
-				[left, 390, 414, 0xc5bbb8],
-				[left, 379, 413, 0xcdbdb8],
-				[left, 391, 433, 0xf5e7e7],
-				[left, 401, 455, 0xa09251],
-			]],
-			[1280, 720, [
-				[left, 656, 455, 0xdcd0cf],
-				[left, 654, 430, 0xddc9cb],
-				[left, 658, 445, 0xc4b9b7],
-				[left, 647, 444, 0xcdbdb9],
-				[left, 664, 464, 0xd6d4cf],
-				[left, 671, 484, 0xe2d9ca],
-				[left, 664, 430, 0xb1998a],
-			]],
-			[1280, 720, [
-				[left, 716, 417, 0xa7a493],
-				[left, 727, 409, 0xdbcfcf],
-				[left, 725, 384, 0xdbc7c9],
-				[left, 718, 398, 0xcebeb9],
-				[left, 729, 399, 0xc4b9b6],
-				[left, 730, 418, 0xf4e7e6],
-				[left, 745, 446, 0xe9e5d0],
-			]],
-		],
+		desc: [[1280, 720, [
+			[left, 389, 425, 0x211712],
+			[left, 392, 384, 0xf9f2f9],
+			[left, 376, 384, 0xa37c48],
+			[left, 397, 393, 0x8b6533],
+			[left, 398, 400, 0xfff1ff],
+			[left, 386, 412, 0xf8f2f2],
+			[left, 385, 422, 0xfff2f2],
+			[left, 375, 430, 0xffffff],
+			[left, 388, 437, 0x4a2f1c],
+		]]],
 	},
 	'六道茨木_节点_淬炼': {
-		region: [left, 1280, 720, 150, 250, 1120, 620],
+		region: [left, 1280, 720, 150, 180, 1120, 620],
 		similar: 94,
 		desc: [[1280, 720, [
 			[left, 657, 440, 0xcfc3bf],
