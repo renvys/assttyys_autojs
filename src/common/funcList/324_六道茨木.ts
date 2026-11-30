@@ -17,6 +17,7 @@ import { d6jueAnalysisLog, d6jueAnalysisSetRun } from '@/common/d6jueAnalysisLog
 import { d6juePruneArtifacts } from '@/common/d6jueArtifacts';
 import { perfLogLine } from '@/common/perfLog';
 import { D6CI_LOGIC_VERSION, isD6DebugMode } from '@/common/d6jueVersion';
+import { createD6BlessingOperator, D6_BLESSING_COLOR_SIMILAR } from '@/common/d6Blessing';
 
 // const normal = -1; //定义常量
 const left = 0;
@@ -243,6 +244,7 @@ const OP = {
 	SETTLE_DONE_TALL: 31,
 	REWARD_SKIP: 32,
 	NINGXI_ENTER_CONFIRM: 33,
+	BLESSING_USE: 34,
 } as const;
 // 地图阶段的 operator：命中它们不算“离开地图”，标签连点计数不清零。
 const D6I_MAP_PHASE_OPERATORS: { [key: number]: boolean } = {
@@ -876,6 +878,9 @@ export class Func324 implements IFuncOrigin {
 			]],
 			oper: [[center, 1280, 720, 695, 420, 815, 456, 150]],
 			notForCnt: true,
+		},
+		{ // 34 BLESSING_USE: 战后「使用万相赐福获得双倍掉落」
+			...createD6BlessingOperator('center'),
 		},
 	];
 
@@ -2303,6 +2308,18 @@ export class Func324 implements IFuncOrigin {
 		};
 
 		// ---- 结算：获得奖励面板（兼容 2 排与 3 排弹窗，抢在 002_退出结算 前快速关闭）----
+		if (detect(OP.BLESSING_USE, '六道茨木_万相赐福_双倍掉落', D6_BLESSING_COLOR_SIMILAR)) {
+			const blessing = thisOperator[OP.BLESSING_USE];
+			if (blessing && blessing.oper && blessing.oper.length) {
+				thisScript.regionClick(blessing.oper as any);
+				lastActiveTime = now();
+				runProgress = true;
+				log('战后双倍掉落弹窗命中，点击使用万相赐福');
+				d6jueAnalysisLog('ci.blessing.double_use', {});
+				return true;
+			}
+		}
+
 		if (oper([OP.SETTLE_DONE, OP.SETTLE_DONE_TALL], '六道茨木_结算_完成')) {
 			const settleNow = now();
 			if (settleNow - lastSettleClickTime > D6I_SETTLE_CLICK_RESET_MS) settleClickCount = 0;

@@ -10,6 +10,7 @@ import { d6jueUnknownLog } from '@/common/d6jueLog';
 import { d6jueAnalysisLog, d6jueAnalysisSetRun, d6jueAnalysisPath } from '@/common/d6jueAnalysisLog';
 import { d6juePruneArtifacts } from '@/common/d6jueArtifacts';
 import { D6_LOGIC_VERSION, isD6DebugMode } from '@/common/d6jueVersion';
+import { createD6BlessingOperator } from '@/common/d6Blessing';
 
 // const normal = -1; //定义常量
 const left = 0;
@@ -660,19 +661,8 @@ export class Func323 implements IFuncOrigin {
 		oper: [
 			[center, 1280, 720, 10, 20, 50, 65, 350], // 关闭/返回
 		],
-	}, { // 13 BLESSING_USE: 万象赐福使用
-		desc: [1280, 720,
-			[
-				[center, 616, 336, 0x8b62a3],
-				[right, 653, 336, 0x8d64a5],
-				[center, 631, 349, 0x5a4273],
-				[right, 662, 376, 0xf8e627],
-				[right, 727, 443, 0xf3b25e],
-			]
-		],
-		oper: [
-			[center, 1280, 720, 670, 425, 783, 463, 1000], // 使用万象赐福
-		],
+	}, { // 13 BLESSING_USE: 万相赐福使用
+		...createD6BlessingOperator('center'),
 	}, { // 14 CHAOS_CHEST: 混沌_幸运秘宝
 		desc: [1280, 720,
 			[

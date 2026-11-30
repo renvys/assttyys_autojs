@@ -4,6 +4,7 @@ import { analyzeD6Map, warmUpD6Map, D6MapState } from '@/common/d6jueMap';
 import { bitmapToImageData } from '@/common/autoSelectBitmap';
 import { d6jueAnalysisLog } from '@/common/d6jueAnalysisLog';
 import { isD6DebugMode } from '@/common/d6jueVersion';
+import { createD6BlessingOperator, D6_BLESSING_COLOR_SIMILAR } from '@/common/d6Blessing';
 
 // const normal = -1; //定义常量
 const left = 0;
@@ -97,9 +98,9 @@ const D6M_QUIT_CONFIRM_RETRY_MS = 3000;
 // 放弃试炼最多点 3 次（首次 + 2 次补点）；再不出确认框就停止，避免在入口/大厅盲点到 9 次。
 const D6M_QUIT_CONFIRM_MAX = 3;
 const D6M_QUIT_DOUBLE_DELAY_MS = 600;
+// 未识别到弹窗不点；确认框经识别持续可见时，按此间隔有限重试。
 const D6M_QUIT_DOUBLE_RETRY_MS = 700;
-// 双倍「使用」只点一次：点多次会在「获得奖励」面板出现后落到奖励物品上，打开物品详情卡住。
-const D6M_QUIT_DOUBLE_MAX = 1;
+const D6M_QUIT_DOUBLE_MAX = 2;
 const D6M_QUIT_TIMEOUT_MS = 30000;
 
 // 同一段连续点击统计（结算面板若识别不到，至少不会无限点）
@@ -163,6 +164,9 @@ const OP = {
 	STATS_XIANG: 45,
 	QUIT_MENU: 46,
 	CHEST_XIANG: 47,
+	BLESSING_CI: 48,
+	BLESSING_JUE: 49,
+	BLESSING_XIANG: 50,
 } as const;
 
 // ===================== 三、槽位与点击点 =====================
@@ -882,6 +886,12 @@ export class Func325 implements IFuncOrigin {
 				[right, 1215, 634, 0xdcccaa],
 			]],
 			oper: [[right, 1280, 720, 1175, 615, 1215, 655, 700]],
+		}, {
+			...createD6BlessingOperator('center'),
+		}, {
+			...createD6BlessingOperator('xiang'),
+		}, {
+			...createD6BlessingOperator('center'),
 		},
 	];
 
@@ -1001,9 +1011,17 @@ export class Func325 implements IFuncOrigin {
 			clickDevRect(680, 410, 840, 470, 300 + (paced ? D6M_STEP_EXTRA_MS : 0));
 		};
 
-		// 「是否消耗1个万相赐福使本次结算获得双倍掉落」的右下「使用」（按需求消耗万相赐福换双倍）
-		const clickDoubleUse = (): void => {
-			clickDevRect(660, 415, 795, 452, 300 + D6M_STEP_EXTRA_MS);
+		// 依次匹配三种岛屿模板；不依赖弹窗遮挡时可能读不到的地图标题。
+		const detectDoubleBlessing = (): number => {
+			const indexes = [OP.BLESSING_CI, OP.BLESSING_JUE, OP.BLESSING_XIANG];
+			for (const index of indexes) {
+				if (detect(index, '六道印记_双倍掉落弹窗', D6_BLESSING_COLOR_SIMILAR)) return index;
+			}
+			return -1;
+		};
+
+		const clickDoubleUse = (index: number): boolean => {
+			return clickOperator(index, true);
 		};
 
 		// 开局三选一随机点一个（茨木法器/觉舞技/三张图的初始技能）
@@ -1610,18 +1628,24 @@ export class Func325 implements IFuncOrigin {
 				return true;
 			}
 
-			// quitStage === 'confirm'：
-			// - 还没点过「使用」时，标准米色框仍是「放弃前行」的余帧 → 继续点右侧确定；
-			// - 点过「使用」后出现的标准米色框才是「是否前往购买万相赐福」→ 勾选不再提醒 + 取消。
-			const confirmDialog = detect(OP.DIALOG, '六道印记_放弃前行或万相赐福提示');
-			if (confirmDialog && quitDoubleClicks === 0) {
-				clickDialogConfirm();
-				quitStageAt = t;
-				quitDoubleAt = t + D6M_QUIT_DOUBLE_DELAY_MS;
-				log('再次确认放弃前行');
-				return true;
+			// 双倍弹窗有专属颜色模板；只在已识别的弹窗上点「使用」，避免在退场动画中盲点奖励。
+			const doubleDialogIndex = detectDoubleBlessing();
+			if (doubleDialogIndex >= 0 && t >= quitDoubleAt && quitDoubleClicks < D6M_QUIT_DOUBLE_MAX
+					&& (quitDoubleClicks === 0 || t - lastDoubleUseAt >= D6M_QUIT_DOUBLE_RETRY_MS)) {
+				if (clickDoubleUse(doubleDialogIndex)) {
+					quitDoubleClicks++;
+					lastDoubleUseAt = t;
+					quitDoubleAt = t + D6M_QUIT_DOUBLE_RETRY_MS;
+					quitStageAt = t;
+					log(`使用双倍掉落（第${quitDoubleClicks}次）`);
+					d6jueAnalysisLog('mark.quit.double_use', { n: quitDoubleClicks, map: mapKind });
+					return true;
+				}
 			}
-			if (confirmDialog && quitDoubleClicks > 0 && t - lastDoubleUseAt >= 700) {
+
+			// 双倍弹窗消失后才处理后续提示：仍可识别标准确认框时，按余额不足处理。
+			const confirmDialog = detect(OP.DIALOG, '六道印记_放弃前行或万相赐福提示');
+			if (confirmDialog && quitDoubleClicks > 0 && t - lastDoubleUseAt >= D6M_QUIT_DOUBLE_RETRY_MS) {
 				clickDevRect(550, 355, 572, 377, 250); // 不再提醒
 				clickDevRect(455, 418, 600, 462, 400); // 取消
 				quitDoubleClicks = D6M_QUIT_DOUBLE_MAX;
@@ -1630,15 +1654,11 @@ export class Func325 implements IFuncOrigin {
 				d6jueAnalysisLog('mark.quit.purchase_cancel', {});
 				return true;
 			}
-
-			// 双倍掉落弹窗按需求点右下「使用」，消耗 1 个万相赐福换双倍掉落；延迟后最多 3 次。
-			if (t >= quitDoubleAt && quitDoubleClicks < D6M_QUIT_DOUBLE_MAX) {
-				clickDoubleUse();
-				quitDoubleClicks++;
-				lastDoubleUseAt = t;
-				quitDoubleAt = t + D6M_QUIT_DOUBLE_RETRY_MS;
-				log(`使用双倍掉落（第${quitDoubleClicks}次）`);
-				d6jueAnalysisLog('mark.quit.double_use', { n: quitDoubleClicks });
+			if (confirmDialog && quitDoubleClicks === 0) {
+				clickDialogConfirm();
+				quitStageAt = t;
+				quitDoubleAt = t + D6M_QUIT_DOUBLE_DELAY_MS;
+				log('再次确认放弃前行');
 				return true;
 			}
 
