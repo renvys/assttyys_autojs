@@ -13,7 +13,7 @@ export const D6_LOGIC_VERSION = 'stepTransition1+clickDist1+buffSimilar1+buffWai
  * 六道茨木（净佛刹）策略版本号。
  * 规则与 D6_LOGIC_VERSION 一致：影响识别、取点、冷却或流程策略的改动，提交前同步更新。
  */
-export const D6CI_LOGIC_VERSION = 'ci_v22_labelFix_chestWait';
+export const D6CI_LOGIC_VERSION = 'ci_v23_huanxiExternalYield';
 
 let d6DebugModeCached: boolean | null = null;
 

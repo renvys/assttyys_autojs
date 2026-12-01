@@ -139,6 +139,8 @@ const D6I_MAP_LABEL_VERIFY_RADIUS = 24;
 const D6I_MAP_LABEL_SHIFT_RETRIES = 3;
 const D6I_MAP_LABEL_SHIFT_POLL_MS = 150;
 const D6I_HUANXI_TIMEOUT_MS = 6000;
+// 唤息等待期间若被外部功能（如 003 悬赏协作）打断，允许顺延超时窗口，但总等待不超过上限。
+const D6I_HUANXI_MAX_WAIT_MS = 30000;
 const D6I_HUANXI_STABLE_MS = 350;
 // 唤息确认后优先用 3D「宁息」标签做跨帧稳定快确认，避免 3→4 节点小地图偶发 unknown 超时 6s。
 // v19b 实测：confirm 后 1586~1791ms 虽 3D 标签已停稳但客户端仍在输入锁定期（0/31 命中，触发 3.1s 冷却）；
@@ -289,6 +291,8 @@ let huanxiUsedOnRow = false;
 let preferSummonedNingxi = false;
 let huanxiPending: {
 	startedAt: number;
+	deadlineAt: number;
+	lastExternalFuncAt: number;
 	before: string;
 	confirmed: boolean;
 	confirmAttempts: number;
@@ -1132,7 +1136,7 @@ export class Func324 implements IFuncOrigin {
 			const time = now();
 			const dialog = detect(OP.HUANXI_CONFIRM, '六道茨木_唤息正文', 96);
 			const genericDialog = !dialog && detect(OP.HUANXI_GENERIC_DIALOG, '六道茨木_通用确认框');
-			if (dialog && time - pending.startedAt < D6I_HUANXI_TIMEOUT_MS
+			if (dialog && time < pending.deadlineAt
 					&& !pending.confirmed
 					&& pending.confirmAttempts < D6I_HUANXI_CONFIRM_ATTEMPTS
 					&& (!pending.confirmClickAt || time - pending.confirmClickAt >= D6I_HUANXI_CONFIRM_RETRY_MS)) {
@@ -1186,8 +1190,11 @@ export class Func324 implements IFuncOrigin {
 			if (!button || !button.length) return false;
 			huanxiUsedOnRow = true;
 			const before = mapRowSignature(state);
+			const startedAt = now();
 			huanxiPending = {
-				startedAt: now(),
+				startedAt,
+				deadlineAt: startedAt + D6I_HUANXI_TIMEOUT_MS,
+				lastExternalFuncAt: thisScript.lastFuncDateTime ? thisScript.lastFuncDateTime.getTime() : 0,
 				before,
 				confirmed: false,
 				confirmAttempts: 0,
@@ -1699,15 +1706,32 @@ export class Func324 implements IFuncOrigin {
 			return true;
 		};
 
-		// 唤息期间由本功能独占识别，避免通用结算功能抢点确认框或点击旧地图行。
+		// 唤息期间在确认框/主地图上由本功能独占识别，避免通用结算功能抢点确认框或点击旧地图行；
+		// 若画面被外部弹窗（如 003 悬赏协作）遮挡，则让出当前帧并顺延超时窗口，待弹窗关闭后继续完成唤息。
 		const handleHuanxiPending = (): boolean => {
 			const pending = huanxiPending;
 			if (!pending) return false;
 			const time = now();
+			const externalFuncStamp = thisScript.lastFunc && thisScript.lastFunc !== D6I_ID && thisScript.lastFuncDateTime
+				? thisScript.lastFuncDateTime.getTime()
+				: 0;
+			if (externalFuncStamp > pending.lastExternalFuncAt) {
+				pending.lastExternalFuncAt = externalFuncStamp;
+				const extended = Math.min(pending.startedAt + D6I_HUANXI_MAX_WAIT_MS, time + D6I_HUANXI_TIMEOUT_MS);
+				if (extended > pending.deadlineAt) {
+					pending.deadlineAt = extended;
+					d6jueAnalysisLog('ci.huanxi.extend', {
+						byFunc: thisScript.lastFunc,
+						elapsed: time - pending.startedAt,
+						deadlineIn: pending.deadlineAt - time,
+					});
+				}
+			}
 			const { dialog, genericDialog, clicked } = tryConfirmHuanxiDialog(pending);
 			if (clicked || dialog || genericDialog) return true;
-			if (pending.confirmClickAt && !dialog && !genericDialog) pending.confirmed = true;
 			const mapSource = detectMapSource();
+			// 只有确认回到主地图且确认框已消失才记 confirmed，避免悬赏等弹窗盖住确认框时误判已确认。
+			if (pending.confirmClickAt && mapSource && !dialog && !genericDialog) pending.confirmed = true;
 			const ningxiKey = '六道茨木_节点_宁息';
 			// 唤息前本行不含宁息：确认后优先用 3D「宁息」标签跨帧稳定快确认，避开 3→4 节点小地图偶发 unknown 超时。
 			// 从 confirmClickAt + (MIN_CONFIRM_MS - 300) 起追踪标签，把剩余解锁等待与 160ms 跨帧稳定合并成一觉，
@@ -1739,7 +1763,7 @@ export class Func324 implements IFuncOrigin {
 							const nextSource = detectMapSource();
 							if (!nextSource) {
 								pending.labelAt = 0;
-								return true;
+								return false;
 							}
 							const pt2 = thisScript.findMultiColor(ningxiKey, undefined, false, true);
 							if (!pt2) {
@@ -1816,7 +1840,8 @@ export class Func324 implements IFuncOrigin {
 				pending.candidate = '';
 				pending.labelAt = 0;
 			}
-			if (time - pending.startedAt < D6I_HUANXI_TIMEOUT_MS) return true;
+			// 仅在仍处于主地图（或上方确认框分支）时独占帧；画面被悬赏协作等外部弹窗盖住时让出给后续功能处理。
+			if (time < pending.deadlineAt) return !!mapSource;
 			const timedOutConfirmed = pending.confirmed;
 			huanxiPending = null;
 			mapPollTime = 0;
