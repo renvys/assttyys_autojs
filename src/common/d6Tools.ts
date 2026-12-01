@@ -1,4 +1,43 @@
 /**
+ * 六道通用业务工具模块：
+ * - Android Bitmap 转 RGBA 像素结构（bitmapToImageData / ImageDataLike）
+ * - 六道小地图通用识别引擎与选点规则
+ */
+
+declare const java: any;
+
+export interface ImageDataLike {
+	width: number;
+	height: number;
+	/** RGBA，长度应为 width * height * 4 */
+	data: Uint8ClampedArray | Uint8Array | number[];
+}
+
+/**
+ * 把 Android Bitmap 转成小地图/图像识别需要的 RGBA 像素结构。
+ *
+ * 注意：调用方负责 bitmap.recycle()；本函数只读取像素，不回收原图。
+ */
+export function bitmapToImageData(bitmap: any): ImageDataLike {
+	const width = bitmap.getWidth();
+	const height = bitmap.getHeight();
+	const pixels = java.lang.reflect.Array.newInstance(java.lang.Integer.TYPE, width * height);
+	bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+
+	const data = new Uint8ClampedArray(width * height * 4);
+	for (let i = 0; i < pixels.length; i++) {
+		const color = pixels[i];
+		data[i * 4] = (color >> 16) & 0xff;
+		data[i * 4 + 1] = (color >> 8) & 0xff;
+		data[i * 4 + 2] = color & 0xff;
+		data[i * 4 + 3] = (color >>> 24) & 0xff;
+	}
+
+	return { width, height, data };
+}
+
+// ===================== 二、六道小地图通用识别引擎 =====================
+/**
  * 六道之门右上角小地图识别公共模块。
  *
  * 设计目标：
@@ -13,7 +52,8 @@
  * 注意：本模块只做纯像素计算，不依赖 Auto.js / DOM / Node，方便离线验证。
  */
 
-export type D6MapNodeType = '鏖战' | '混沌' | '神秘' | '宁息' | '绽放' | '淬炼' | 'unknown';
+/** 小地图节点类型（内置公共模板为 '鏖战' | '混沌' | '神秘'，未识别为 'unknown'，其余由各副本扩展模板定义） */
+export type D6MapNodeType = string;
 
 export interface D6MapImageData {
 	width: number;
@@ -79,7 +119,7 @@ export interface D6MapChoice {
 	slot: D6MapSlot;
 }
 
-/** 24x24 灰度图标模板定义（十六进制灰度字节串） */
+/** 灰度图标模板定义（十六进制灰度字节串） */
 export interface D6RawIconTemplate {
 	key: string;
 	type: D6MapNodeType;
@@ -88,10 +128,7 @@ export interface D6RawIconTemplate {
 	data: string;
 }
 
-/** 默认小地图识别区域（1280x720 开发坐标，含边界） */
-export const D6_MINIMAP_DEV_REGION = { x0: 1060, y0: 0, x1: 1270, y1: 235 } as const;
-
-/** 小地图识别区域（开发坐标，含边界）；不同六道地图可以传自己的区域 */
+/** 小地图识别区域（开发坐标，含边界）；由各六道功能按对应地图传入 */
 export interface D6MinimapRegion {
 	x0: number;
 	y0: number;
@@ -115,11 +152,11 @@ export interface D6ShapeFallbackResult {
 }
 
 /**
- * analyzeD6Map 的可选参数。
- * 兼容直接传 D6MinimapRegion。
+ * analyzeD6Map 的调用参数。
+ * region 为必填项（也可直接传入 D6MinimapRegion）。
  */
 export interface D6MinimapOptions {
-	region?: D6MinimapRegion;
+	region: D6MinimapRegion;
 	/** 亮/暗判定默认阈值 */
 	brightMeanDefault?: number;
 	brightMeanMin?: number;
@@ -130,7 +167,7 @@ export interface D6MinimapOptions {
 	excludeKeys?: string[];
 	/** 触发 top-2 全偏移精搜的最低初筛分（低于该值直接跳过，避免纯背景假候选拖慢单帧） */
 	minRefineScore?: number;
-	/** NCC 未命中时的可选形状补判（如孔雀国图例梯度补判） */
+	/** NCC 未命中时的可选形状补判 */
 	shapeFallback?: (ctx: D6ShapeFallbackContext, cx: number, cy: number) => D6ShapeFallbackResult | null;
 	/** 金色像素亮度下限（0 表示不限制）：在 buildGoldIntegral 与 goldCentroid 中滤除低亮度暗棕背景 */
 	goldMinLum?: number;
@@ -138,8 +175,10 @@ export interface D6MinimapOptions {
 	maxCandidateX?: number;
 }
 
-/** 当前识别区域，analyzeD6Map 每次调用前按传入参数更新 */
-let activeRegion: D6MinimapRegion = D6_MINIMAP_DEV_REGION;
+const EMPTY_MINIMAP_REGION: D6MinimapRegion = { x0: 0, y0: 0, x1: -1, y1: -1 };
+
+/** 当前识别区域，analyzeD6Map / readD6MapIcons 每次调用前按传入参数更新 */
+let activeRegion: D6MinimapRegion = EMPTY_MINIMAP_REGION;
 
 /** 主地图固定选择位顺序，与各六道功能 OP.MAP_SLOTS 的下标一一对应 */
 export const D6_MAP_SLOTS: readonly D6MapSlot[] = [
@@ -166,23 +205,21 @@ const CANDIDATE_NMS_RADIUS = 20;
 const PIN_BAND_RATIO = 0.64;
 /**
  * 图标模板单遍 NCC 的搜索半径与局部灰度块半径。
- * 候选中心来自金色像素重心，会被小地图上的路径连线/相邻光效拉偏；净佛刹实测候选中心
- * 落在图标中心上方 5px（1092,133 vs 1090,138），±3 搜不到峰，会导致强模板被判成 unknown。
+ * 候选中心来自金色像素重心，会被小地图上的路径连线/相邻光效拉偏；
  * 灰度块半径 17 → 34px，容纳 24x24 模板后正好留出 ±5。
  */
 const TEMPLATE_SEARCH_RADIUS = 5;
 const TEMPLATE_PATCH_HALF_SPAN = 17;
-/** 亮/暗判定：金色像素平均亮度默认阈值 */
-const BRIGHT_MEAN_DEFAULT = 150;
-/** 亮/暗判定：自适应阈值的允许范围，避免把亮色簇内部差异误当分界 */
-const BRIGHT_MEAN_MIN = 135;
-const BRIGHT_MEAN_MAX = 160;
+/** 亮/暗判定：调用方未显式传入阈值时的通用兜底范围 */
+const DEFAULT_BRIGHT_MEAN = 145;
+const DEFAULT_BRIGHT_MEAN_MIN = 125;
+const DEFAULT_BRIGHT_MEAN_MAX = 160;
 /** 亮/暗判定：亮度分布最大间隙小于该值时使用默认阈值 */
 const BRIGHT_GAP_MIN = 18;
 /** 当前地图使用的亮/暗与模板参数 */
-let activeBrightDefault = BRIGHT_MEAN_DEFAULT;
-let activeBrightMin = BRIGHT_MEAN_MIN;
-let activeBrightMax = BRIGHT_MEAN_MAX;
+let activeBrightDefault = DEFAULT_BRIGHT_MEAN;
+let activeBrightMin = DEFAULT_BRIGHT_MEAN_MIN;
+let activeBrightMax = DEFAULT_BRIGHT_MEAN_MAX;
 let activeExtraTemplates: readonly D6RawIconTemplate[] | undefined;
 let activeExcludeKeys: string[] | null = null;
 let activeMinRefineScore = 0;
@@ -190,35 +227,38 @@ let activeShapeFallback: D6MinimapOptions['shapeFallback'] | undefined;
 let activeGoldMinLum = 0;
 let activeMaxCandidateX = 0;
 
-/** 调试捕获：debugD6MapNodes 调用时记录候选/阈值/行，便于排查识别为空 */
-let debugCapture: any = null;
-
-/** 应用 analyzeD6Map 的区域/亮度参数（兼容直接传区域对象） */
-function applyAnalyzeOptions(options?: D6MinimapOptions | D6MinimapRegion): void {
-	if (options && (options as D6MinimapRegion).x0 !== undefined) {
-		activeRegion = options as D6MinimapRegion;
-		activeBrightDefault = BRIGHT_MEAN_DEFAULT;
-		activeBrightMin = BRIGHT_MEAN_MIN;
-		activeBrightMax = BRIGHT_MEAN_MAX;
+/** 应用 analyzeD6Map 的区域/亮度参数（兼容直接传区域对象）；缺少合法 region 时返回 null */
+function applyAnalyzeOptions(options: D6MinimapOptions | D6MinimapRegion): D6MinimapRegion | null {
+	if (!options) return null;
+	if ((options as D6MinimapRegion).x0 !== undefined) {
+		const region = options as D6MinimapRegion;
+		if (region.x1 < region.x0 || region.y1 < region.y0) return null;
+		activeRegion = region;
+		activeBrightDefault = DEFAULT_BRIGHT_MEAN;
+		activeBrightMin = DEFAULT_BRIGHT_MEAN_MIN;
+		activeBrightMax = DEFAULT_BRIGHT_MEAN_MAX;
 		activeExtraTemplates = undefined;
 		activeExcludeKeys = null;
 		activeMinRefineScore = 0;
 		activeShapeFallback = undefined;
 		activeGoldMinLum = 0;
 		activeMaxCandidateX = 0;
-		return;
+		return region;
 	}
-	const opt = (options || {}) as D6MinimapOptions;
-	activeRegion = opt.region || D6_MINIMAP_DEV_REGION;
-	activeBrightDefault = opt.brightMeanDefault !== undefined ? opt.brightMeanDefault : BRIGHT_MEAN_DEFAULT;
-	activeBrightMin = opt.brightMeanMin !== undefined ? opt.brightMeanMin : BRIGHT_MEAN_MIN;
-	activeBrightMax = opt.brightMeanMax !== undefined ? opt.brightMeanMax : BRIGHT_MEAN_MAX;
+	const opt = options as D6MinimapOptions;
+	const region = opt.region;
+	if (!region || region.x1 < region.x0 || region.y1 < region.y0) return null;
+	activeRegion = region;
+	activeBrightDefault = opt.brightMeanDefault !== undefined ? opt.brightMeanDefault : DEFAULT_BRIGHT_MEAN;
+	activeBrightMin = opt.brightMeanMin !== undefined ? opt.brightMeanMin : DEFAULT_BRIGHT_MEAN_MIN;
+	activeBrightMax = opt.brightMeanMax !== undefined ? opt.brightMeanMax : DEFAULT_BRIGHT_MEAN_MAX;
 	activeExtraTemplates = opt.extraTemplates;
 	activeExcludeKeys = opt.excludeKeys && opt.excludeKeys.length ? opt.excludeKeys : null;
 	activeMinRefineScore = opt.minRefineScore && opt.minRefineScore > 0 ? opt.minRefineScore : 0;
 	activeShapeFallback = opt.shapeFallback;
 	activeGoldMinLum = opt.goldMinLum && opt.goldMinLum > 0 ? opt.goldMinLum : 0;
 	activeMaxCandidateX = opt.maxCandidateX && opt.maxCandidateX > 0 ? opt.maxCandidateX : 0;
+	return region;
 }
 /** 类型判定：NCC 相似度下限，低于该值记为 unknown（可能是未配置模板的变体） */
 const TYPE_MIN_SCORE = 0.65;
@@ -331,7 +371,7 @@ interface DevImage {
 }
 
 interface LocalGrayPatch {
-	/** 局部块左上角在开发局部坐标（相对 D6_MINIMAP_DEV_REGION）中的起点 */
+	/** 局部块左上角在开发局部坐标（相对当前识别区域）中的起点 */
 	x0: number;
 	y0: number;
 	w: number;
@@ -790,13 +830,6 @@ function detectNodes(img: DevImage): D6MapNode[] {
 	rows.sort((a, b) => a.y - b.y);
 	const choiceRow = rows[0];
 	choiceRow.items.sort((a, b) => a.cx - b.cx);
-	if (debugCapture) {
-		debugCapture.all = all.map(n => ({ x: n.cx, y: n.cy, gold: n.gold, lum: Number(n.meanLum.toFixed(1)) }));
-		debugCapture.threshold = brightThreshold;
-		debugCapture.bright = bright.map(n => ({ x: n.cx, y: n.cy, lum: Number(n.meanLum.toFixed(1)) }));
-		debugCapture.rows = rows.map(r => ({ y: Number(r.y.toFixed(1)), xs: r.items.map(i => i.cx) }));
-		debugCapture.choice = choiceRow.items.map(i => ({ x: i.cx, y: i.cy, lum: Number(i.meanLum.toFixed(1)) }));
-	}
 
 	// 只对这一排做局部灰度提取 + 亮色模板单遍 NCC
 	const templates = resolveTemplates(activeExtraTemplates, activeExcludeKeys);
@@ -959,13 +992,13 @@ function detectNodes(img: DevImage): D6MapNode[] {
 /**
  * 识别小地图并返回当前可进入的下一层节点。
  * 返回 null 表示没有识别到亮色可选节点。
- * region 不传时使用默认区域（D6_MINIMAP_DEV_REGION）；各六道地图可传自己的区域与独有模板。
+ * 各六道地图需显式传入各自的小地图识别区域（及独有模板/亮度阈值）。
  */
 export function analyzeD6Map(
 	image: D6MapImageData,
-	options?: D6MinimapOptions | D6MinimapRegion,
+	options: D6MinimapOptions | D6MinimapRegion,
 ): D6MapState | null {
-	applyAnalyzeOptions(options);
+	if (!applyAnalyzeOptions(options)) return null;
 	if (!image || !image.data) return null;
 	const img = buildDevImage(image);
 	if (!img) return null;
@@ -1018,7 +1051,7 @@ export function readD6MapIcons(
 	points: D6MapPin[],
 	options?: { extraTemplates?: readonly D6RawIconTemplate[]; excludeKeys?: string[] },
 ): { type: D6MapNodeType; score: number }[] {
-	applyAnalyzeOptions(region);
+	if (!applyAnalyzeOptions(region)) return [];
 	const img = buildDevImage(image);
 	if (!img) return [];
 	const templates = resolveTemplates(options && options.extraTemplates, options && options.excludeKeys);
@@ -1112,24 +1145,6 @@ export function readD6MapIcons(
 	});
 }
 
-/** 调试用，返回识别候选与定位针。 */
-export function debugD6MapNodes(
-	image: D6MapImageData,
-	options?: D6MinimapOptions | D6MinimapRegion,
-): { nodes: D6MapNode[]; pin: D6MapPin | null } | null {
-	applyAnalyzeOptions(options);
-	if (!image || !image.data) return null;
-	const img = buildDevImage(image);
-	if (!img) return null;
-	debugCapture = {};
-	try {
-		const nodes = detectNodes(img);
-		return { nodes, pin: findPin(img), detail: debugCapture } as any;
-	} finally {
-		debugCapture = null;
-	}
-}
-
 const SLOTS_BY_COUNT: { [count: number]: readonly D6MapSlot[] } = {
 	1: ['single'],
 	2: ['two-left', 'two-right'],
@@ -1193,14 +1208,14 @@ let warmUpDone = false;
  *
  * 纯像素计算，不依赖 Auto.js，可安全在模块内调用。
  */
-export function warmUpD6Map(options?: D6MinimapOptions | D6MinimapRegion): void {
+export function warmUpD6Map(options: D6MinimapOptions | D6MinimapRegion): void {
 	if (warmUpDone) return;
-	warmUpDone = true;
-	const t0 = new Date().getTime();
-	const optRegion = options && ((options as D6MinimapRegion).x0 !== undefined
+	const region = options && ((options as D6MinimapRegion).x0 !== undefined
 		? (options as D6MinimapRegion)
 		: (options as D6MinimapOptions).region);
-	const region = optRegion || D6_MINIMAP_DEV_REGION;
+	if (!region || region.x1 < region.x0 || region.y1 < region.y0) return;
+	warmUpDone = true;
+	const t0 = new Date().getTime();
 	const w = region.x1 - region.x0 + 1;
 	const h = region.y1 - region.y0 + 1;
 	const data = new Uint8ClampedArray(w * h * 4);

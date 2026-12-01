@@ -1,15 +1,19 @@
 import { IFuncOrigin, IFuncOperatorOrigin, IFuncOperator } from '@/interface/IFunc';
 import { Script } from '@/system/script';
-import { analyzeD6Map, warmUpD6Map, D6MapState, D6MinimapOptions } from '@/common/d6Map';
-import { bitmapToImageData } from '@/common/autoSelectBitmap';
-import { d6jueAnalysisLog } from '@/common/d6jueAnalysisLog';
-import { isD6DebugMode } from '@/common/d6jueVersion';
-import { createD6BlessingOperator, D6_BLESSING_COLOR_SIMILAR } from '@/common/d6Blessing';
+import {
+	analyzeD6Map,
+	warmUpD6Map,
+	bitmapToImageData,
+	D6MapState,
+	D6MinimapOptions,
+} from '@/common/d6Tools';
+import { d6AnalysisLog, d6AnalysisSetRun, isD6DebugMode } from '@/common/d6Debug';
 
 // const normal = -1; //定义常量
 const left = 0;
 const center = 1;
 const right = 2;
+const D6_BLESSING_COLOR_SIMILAR = 88;
 
 /**
  * 六道印记速刷（325）
@@ -262,126 +266,19 @@ const D6M_OPENING_CARD_RECTS: { [kind: string]: number[][] } = {
 	],
 };
 
-let normalSpare: number | null = null;
 function normalRandom(): number {
-	if (normalSpare !== null) {
-		const v = normalSpare;
-		normalSpare = null;
-		return v;
-	}
 	let u = 0;
 	let v = 0;
 	while (u === 0) u = Math.random();
 	while (v === 0) v = Math.random();
-	const r = Math.sqrt(-2 * Math.log(u));
-	const a = 2 * Math.PI * v;
-	normalSpare = r * Math.sin(a);
-	return r * Math.cos(a);
+	return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
 function clamp(value: number, min: number, max: number): number {
 	return value < min ? min : (value > max ? max : value);
 }
 
-// ===================== 四、运行期状态 =====================
-interface D6MNodeClick {
-	at: number;
-	rowSig: string;
-	slotIndex: number;
-	type: string;
-	attempts: number;
-}
-
-let mapWarmedUp = false;
-let lastScriptRunDate = 0;
-let lastActiveAt = 0;
-let lastDebugShotAt = 0;
-let debugShotCount = 0;
-
-let mapKind: '' | 'ci' | 'jue' | 'xiang' = '';
-let mapKindLogged = false;
-let xiangMapFallbackLogged = false;
-
-let runActive = false;
-let runBeginAt = 0;
-let times = 0;
-let beginTime = 0;
-let runEnteredTarget = false;
-let runHandledTarget = false;
-let abortReason = '';
-
-let pendingQuit = false;
-let quitStage: '' | 'menu' | 'confirm' | 'reward' = '';
-let quitStageAt = 0;
-let quitOptionClicked = false;
-let quitOptionClicks = 0;
-let quitDoubleAt = 0;
-let quitDoubleClicks = 0;
-let lastDoubleUseAt = 0;
-let lastSettleClickAt = 0;
-let settleClickCount = 0;
-
-let nodeClick: D6MNodeClick | null = null;
-let islandWaitSince = 0;
-// 点击后小地图行已变化（说明点击生效），等待事件岛界面的起始时间；0 表示没有。
-let rowChangedAt = 0;
-let chaosTitleSeenAt = 0;
-let chestLeave: { via: string; at: number; attempts: number } | null = null;
-let mapNullSince = 0;
-let mapStableSig = '';
-let mapStableAt = 0;
-let noTargetSince = 0;
-let lastMapSig = '';
-// 开局三选一点击后的时间窗：只有这个窗口内才把标准米色框当作“花费50购买”。
-let openingPickAt = 0;
-// 香行域试炼/上阵/初始技能界面首次出现时间：先等动画稳定再点。
-let xiangEntrySeenAt = 0;
-let xiangEntryLastSeenAt = 0;
-let xiangSkillSeenAt = 0;
-let xiangSkillLastSeenAt = 0;
-
-/** 停止后重新启动 / 切换方案时，模块级变量不会自动清空，必须整体重置。 */
-function resetSessionState(): void {
-	lastActiveAt = 0;
-	lastDebugShotAt = 0;
-	debugShotCount = 0;
-	mapKind = '';
-	mapKindLogged = false;
-	xiangMapFallbackLogged = false;
-	runActive = false;
-	runBeginAt = 0;
-	times = 0;
-	beginTime = 0;
-	runEnteredTarget = false;
-	runHandledTarget = false;
-	abortReason = '';
-	pendingQuit = false;
-	quitStage = '';
-	quitStageAt = 0;
-	quitOptionClicked = false;
-	quitOptionClicks = 0;
-	quitDoubleAt = 0;
-	quitDoubleClicks = 0;
-	lastDoubleUseAt = 0;
-	lastSettleClickAt = 0;
-	settleClickCount = 0;
-	nodeClick = null;
-	islandWaitSince = 0;
-	rowChangedAt = 0;
-	chaosTitleSeenAt = 0;
-	chestLeave = null;
-	mapNullSince = 0;
-	mapStableSig = '';
-	mapStableAt = 0;
-	noTargetSince = 0;
-	lastMapSig = '';
-	openingPickAt = 0;
-	xiangEntrySeenAt = 0;
-	xiangEntryLastSeenAt = 0;
-	xiangSkillSeenAt = 0;
-	xiangSkillLastSeenAt = 0;
-	normalSpare = null;
-}
+// 运行期状态已收敛至 GlobalStore（thisScript.global.d6m*），确保停止重启时自动清空。
 
 export class Func325 implements IFuncOrigin {
 	id = D6M_ID;
@@ -893,19 +790,43 @@ export class Func325 implements IFuncOrigin {
 				[right, 1215, 634, 0xdcccaa],
 			]],
 			oper: [[right, 1280, 720, 1175, 615, 1215, 655, 700]],
-		}, {
-			...createD6BlessingOperator('center'),
-		}, {
-			...createD6BlessingOperator('xiang'),
-		}, {
-			...createD6BlessingOperator('center'),
+		}, { // 48 万相赐福双倍掉落弹窗（茨木/居中布局）
+			desc: [1280, 720, [
+				[center, 616, 336, 0x8b62a3],
+				[center, 653, 336, 0x8d64a5],
+				[center, 631, 349, 0x5a4273],
+				[center, 662, 376, 0xf8e627],
+				[center, 730, 444, 0xf3b25e],
+			]],
+			oper: [[center, 1280, 720, 674, 432, 786, 459, 700]],
+			notForCnt: true,
+		}, { // 49 万相赐福双倍掉落弹窗（觉/居中布局）
+			desc: [1280, 720, [
+				[center, 616, 336, 0x8b62a3],
+				[center, 653, 336, 0x8d64a5],
+				[center, 631, 349, 0x5a4273],
+				[center, 662, 376, 0xf8e627],
+				[center, 730, 444, 0xf3b25e],
+			]],
+			oper: [[center, 1280, 720, 674, 432, 786, 459, 700]],
+			notForCnt: true,
+		}, { // 50 万相赐福双倍掉落弹窗（香行域右偏布局）
+			desc: [1280, 720, [
+				[center, 621, 324, 0x8b62a3],
+				[center, 658, 324, 0x8d64a5],
+				[center, 636, 337, 0x5a4273],
+				[center, 667, 364, 0xf8e627],
+				[center, 737, 444, 0xf3b25e],
+			]],
+			oper: [[center, 1280, 720, 681, 432, 793, 459, 700]],
+			notForCnt: true,
 		},
 	];
-
 	// ===================== 六、主流程 =====================
 	operatorFunc(thisScript: Script, thisOperator: IFuncOperator[]): boolean {
-		if (!mapWarmedUp) {
-			mapWarmedUp = true;
+		const g = thisScript.global;
+		if (!g.d6mWarmed) {
+			g.d6mWarmed = true;
 			warmUpD6Map(D6M_ANALYZE_OPTIONS);
 			let warmBmp: any = null;
 			try {
@@ -925,28 +846,51 @@ export class Func325 implements IFuncOrigin {
 		const now = () => new Date().getTime();
 		const log = (msg: string) => console.log(`[d6mark] ${msg}`);
 		const conf = thisScript.scheme.config['325'] || {};
-
-		// 会话切换（停止后重开 / 方案切换）整体重置。
-		const sessionStamp = thisScript.runDate ? thisScript.runDate.getTime() : 0;
-		if (sessionStamp && sessionStamp !== lastScriptRunDate) {
-			const prevTimes = times;
-			lastScriptRunDate = sessionStamp;
-			resetSessionState();
-			if (prevTimes > 0) {
-				log(`会话切换，已重置状态（上一会话 ${prevTimes} 局）`);
-			}
-		}
-
 		const debugMode = isD6DebugMode();
 		const helper = thisScript.helperBridge.helper;
 
+		const createRun = (entered = false) => ({
+			beginAt: now(),
+			lastActiveAt: now(),
+			enteredTarget: entered,
+			handledTarget: false,
+			pendingQuit: false,
+			abortReason: '',
+			lastMapSig: '',
+			openingPickAt: 0,
+			nodeClick: null,
+			rowChangedAt: 0,
+			islandWaitSince: 0,
+			chaosTitleSeenAt: 0,
+			chestLeave: null,
+			mapNullSince: 0,
+			noTargetSince: 0,
+			shotCount: 0,
+			lastShotAt: 0,
+			mapKindLogged: false,
+			xiangFallbackLogged: false,
+		});
+
+		const ensureRun = (): NonNullable<typeof g.d6mRun> => {
+			if (!g.d6mRun) {
+				g.d6mRun = createRun();
+				log('接管当前进行中的一局');
+			}
+			return g.d6mRun;
+		};
+
+		const touchActive = () => {
+			if (g.d6mRun) g.d6mRun.lastActiveAt = now();
+		};
+
 		const saveDebugShot = (reason: string, extra?: { [key: string]: string | number | boolean }): void => {
 			if (!debugMode) return;
+			const run = ensureRun();
 			const ts = now();
-			if (debugShotCount >= D6M_DEBUG_SHOT_MAX_PER_RUN) return;
-			if (lastDebugShotAt > 0 && ts - lastDebugShotAt < D6M_DEBUG_SHOT_COOLDOWN_MS) return;
-			lastDebugShotAt = ts;
-			debugShotCount++;
+			if (run.shotCount >= D6M_DEBUG_SHOT_MAX_PER_RUN) return;
+			if (run.lastShotAt > 0 && ts - run.lastShotAt < D6M_DEBUG_SHOT_COOLDOWN_MS) return;
+			run.lastShotAt = ts;
+			run.shotCount++;
 			let shot: any = null;
 			try {
 				shot = images.captureScreen();
@@ -960,7 +904,7 @@ export class Func325 implements IFuncOrigin {
 							if (Object.prototype.hasOwnProperty.call(extra, key)) payload[key] = extra[key];
 						}
 					}
-					d6jueAnalysisLog('mark.debug.shot', payload);
+					d6AnalysisLog('mark.debug.shot', payload);
 				}
 			} catch (e) {
 				// 调试抓图失败不影响主流程
@@ -973,7 +917,6 @@ export class Func325 implements IFuncOrigin {
 			}
 		};
 
-		// ---- 基础工具 ----
 		const isReady = (item?: IFuncOperator): item is IFuncOperator => !!(item && item.desc && item.desc.length);
 
 		const oper = (indexes: number[], name: string): boolean => {
@@ -982,7 +925,7 @@ export class Func325 implements IFuncOrigin {
 			const matched = !!thisScript.oper({ id: D6M_ID, name, operator }, 0);
 			if (matched) {
 				sleep(D6M_STEP_EXTRA_MS);
-				lastActiveAt = now();
+				touchActive();
 			}
 			return matched;
 		};
@@ -999,7 +942,7 @@ export class Func325 implements IFuncOrigin {
 			if (!item || !item.oper || !item.oper.length) return false;
 			thisScript.regionClick(item.oper as any);
 			if (paced) sleep(D6M_STEP_EXTRA_MS);
-			lastActiveAt = now();
+			touchActive();
 			return true;
 		};
 
@@ -1007,7 +950,7 @@ export class Func325 implements IFuncOrigin {
 			const s = helper.GetPoint(x1, y1, center);
 			const e = helper.GetPoint(x2, y2, center);
 			thisScript.regionClick([[s.x, s.y, e.x, e.y, afterSleep]]);
-			lastActiveAt = now();
+			touchActive();
 		};
 
 		const clickBack = (paced = false): void => {
@@ -1018,7 +961,6 @@ export class Func325 implements IFuncOrigin {
 			clickDevRect(680, 410, 840, 470, 300 + (paced ? D6M_STEP_EXTRA_MS : 0));
 		};
 
-		// 依次匹配三种岛屿模板；不依赖弹窗遮挡时可能读不到的地图标题。
 		const detectDoubleBlessing = (): number => {
 			const indexes = [OP.BLESSING_CI, OP.BLESSING_JUE, OP.BLESSING_XIANG];
 			for (const index of indexes) {
@@ -1027,104 +969,68 @@ export class Func325 implements IFuncOrigin {
 			return -1;
 		};
 
-		const clickDoubleUse = (index: number): boolean => {
-			return clickOperator(index, true);
-		};
-
-		// 开局三选一随机点一个（茨木法器/觉舞技/三张图的初始技能）
 		const clickRandomOpeningCard = (kind: string): boolean => {
 			const rects = D6M_OPENING_CARD_RECTS[kind];
 			if (!rects || !rects.length) return false;
 			const index = Math.floor(Math.random() * rects.length);
 			const rect = rects[index];
 			clickDevRect(rect[0], rect[1], rect[2], rect[3], 500 + D6M_STEP_EXTRA_MS);
-			openingPickAt = now();
+			ensureRun().openingPickAt = now();
 			log(`开局${kind}随机选第${index + 1}个`);
-			d6jueAnalysisLog('mark.opening.pick', { kind, index: index + 1 });
+			d6AnalysisLog('mark.opening.pick', { kind, index: index + 1 });
 			return true;
 		};
 
-		const ensureRunActive = (): void => {
-			if (runActive) return;
-			runActive = true;
-			runBeginAt = now();
-			lastActiveAt = now();
-			log('接管当前进行中的一局');
+		const waitEntrySettled = (opIndex: number, name: string): boolean => {
+			const end = now() + D6M_ENTRY_SETTLE_MS;
+			while (now() < end) {
+				sleep(300);
+				thisScript.keepScreen();
+				if (!detect(opIndex, name)) return false;
+			}
+			return true;
 		};
 
-		const beginRun = (): void => {
-			if (runActive) return;
-			runActive = true;
-			runBeginAt = now();
-			lastActiveAt = now();
-			times = (times || 0) + 1;
-			if (!beginTime) beginTime = now();
-			runEnteredTarget = false;
-			runHandledTarget = false;
-			abortReason = '';
-			pendingQuit = false;
-			quitStage = '';
-			quitStageAt = 0;
-			quitOptionClicked = false;
-			quitOptionClicks = 0;
-			quitDoubleAt = 0;
-			quitDoubleClicks = 0;
-			lastDoubleUseAt = 0;
-			settleClickCount = 0;
-			nodeClick = null;
-			islandWaitSince = 0;
-			rowChangedAt = 0;
-			chaosTitleSeenAt = 0;
-			chestLeave = null;
-			mapNullSince = 0;
-			mapStableSig = '';
-			mapStableAt = 0;
-			noTargetSince = 0;
-			lastMapSig = '';
-			openingPickAt = 0;
-			xiangEntrySeenAt = 0;
-			xiangEntryLastSeenAt = 0;
-			xiangSkillSeenAt = 0;
-			xiangSkillLastSeenAt = 0;
-			debugShotCount = 0;
-			lastDebugShotAt = 0;
-			d6jueAnalysisLog('mark.run.start', { ver: D6M_LOGIC_VERSION, times, map: mapKind });
-			log(`本局开始（第${times}局）`);
+		const beginRun = () => {
+			if (g.d6mRun) return g.d6mRun;
+			const run = createRun();
+			g.d6mRun = run;
+			g.d6mQuit = null;
+			g.d6mTimes = (g.d6mTimes || 0) + 1;
+			if (!g.d6mBegin) g.d6mBegin = now();
+			d6AnalysisSetRun(g.d6mTimes, D6M_LOGIC_VERSION);
+			d6AnalysisLog('mark.run.start', { ver: D6M_LOGIC_VERSION, times: g.d6mTimes, map: g.d6mMapKind });
+			log(`本局开始（第${g.d6mTimes}局）`);
+			return run;
 		};
 
 		const completeRun = (reason: string): void => {
-			if (!runActive) return;
-			runActive = false;
-			const seconds = Math.floor((now() - (runBeginAt || now())) / 1000);
-			d6jueAnalysisLog('mark.run.end', {
-				result: runHandledTarget ? 'target' : 'abort',
+			const run = g.d6mRun;
+			if (!run) return;
+			const seconds = Math.floor((now() - run.beginAt) / 1000);
+			d6AnalysisLog('mark.run.end', {
+				result: run.handledTarget ? 'target' : 'abort',
 				reason,
 				seconds,
-				times,
-				map: mapKind,
-				entered: runEnteredTarget,
+				times: g.d6mTimes,
+				map: g.d6mMapKind,
+				entered: run.enteredTarget,
 			});
-			log(`第${times}局结束：${reason}，用时${seconds}秒${runHandledTarget ? '，已跳过事件岛' : ''}`);
-			if (times > 0 && times % 10 === 0) {
-				thisScript.myToast(`六道印记速刷：已完成${times}局`);
+			log(`第${g.d6mTimes}局结束：${reason}，用时${seconds}秒${run.handledTarget ? '，已跳过事件岛' : ''}`);
+			if (g.d6mTimes > 0 && g.d6mTimes % 10 === 0) {
+				thisScript.myToast(`六道印记速刷：已完成${g.d6mTimes}局`);
 			}
-			runEnteredTarget = false;
-			runHandledTarget = false;
-			abortReason = '';
-			nodeClick = null;
-			islandWaitSince = 0;
-			rowChangedAt = 0;
-			pendingQuit = false;
-			quitStage = '';
+			g.d6mRun = null;
+			g.d6mQuit = null;
 		};
 
 		// ---- 无有效进展看门狗 ----
 		const lastFuncStamp = thisScript.lastFuncDateTime ? thisScript.lastFuncDateTime.getTime() : 0;
-		const lastProgressTime = Math.max(lastActiveAt || 0, lastFuncStamp);
-		if (runActive && !quitStage && lastProgressTime > 0 && now() - lastProgressTime > D6M_STUCK_TIMEOUT_MS) {
+		const lastProgressTime = Math.max(g.d6mRun ? g.d6mRun.lastActiveAt : 0, lastFuncStamp);
+		if (g.d6mRun && !g.d6mQuit && lastProgressTime > 0 && now() - lastProgressTime > D6M_STUCK_TIMEOUT_MS) {
 			const msg = `本局超过${Math.round(D6M_STUCK_TIMEOUT_MS / 1000)}秒没有识别到任何进展，停止脚本`;
 			log(msg);
-			d6jueAnalysisLog('mark.stuck.timeout', { gap: now() - lastProgressTime });
+			d6AnalysisLog('mark.stuck.timeout', { gap: now() - lastProgressTime });
 			thisScript.myToast(msg);
 			thisScript.rerun('__停止脚本__');
 			return true;
@@ -1140,8 +1046,7 @@ export class Func325 implements IFuncOrigin {
 				const bmp = helper.GetBitmap(s.x, s.y, e.x, e.y);
 				if (!bmp) return null;
 				try {
-					const img = bitmapToImageData(bmp);
-					return analyzeD6Map(img, D6M_ANALYZE_OPTIONS);
+					return analyzeD6Map(bitmapToImageData(bmp), D6M_ANALYZE_OPTIONS);
 				} finally {
 					try {
 						bmp.recycle();
@@ -1157,20 +1062,19 @@ export class Func325 implements IFuncOrigin {
 
 		const rowSig = (state: D6MapState): string => state.reachable.map(node => node.type).join('/');
 
-		// ---- 地图类型（决定主地图点击点）----
 		const detectMapKind = (): '' | 'ci' | 'jue' | 'xiang' => {
 			if (detect(OP.TITLE_CI, '六道印记_净佛刹标题')) {
-				mapKind = 'ci';
+				g.d6mMapKind = 'ci';
 			} else if (detect(OP.TITLE_JUE, '六道印记_孔雀国标题')) {
-				mapKind = 'jue';
+				g.d6mMapKind = 'jue';
 			} else if (detect(OP.TITLE_XIANG, '六道印记_香行域标题')) {
-				mapKind = 'xiang';
+				g.d6mMapKind = 'xiang';
 			}
-			if (!mapKind && !mapKindLogged) {
-				mapKindLogged = true;
+			if (!g.d6mMapKind && g.d6mRun && !g.d6mRun.mapKindLogged) {
+				g.d6mRun.mapKindLogged = true;
 				log('暂未识别到净佛刹/孔雀国/香行域标题，主地图点击先按净佛刹处理');
 			}
-			return mapKind;
+			return g.d6mMapKind;
 		};
 
 		const pickSlotIndex = (count: number, index: number): number => {
@@ -1200,10 +1104,9 @@ export class Func325 implements IFuncOrigin {
 
 		const clickMapSlot = (slotIndex: number, attempt: number): { x: number; y: number } | null => {
 			let dev: { x: number; y: number } | null = null;
-			if (mapKind === 'jue') {
+			if (g.d6mMapKind === 'jue') {
 				dev = pickJueDevPoint(slotIndex);
 			} else {
-				// 净佛刹 / 香行域：香行域暂复用净佛刹候选点（2 节点已实机验证：左 390,430 可进神秘）。
 				const name = D6M_SLOT_NAMES[slotIndex];
 				const candidates = D6M_CI_SLOT_CANDIDATES[name];
 				if (candidates && candidates.length) {
@@ -1214,7 +1117,7 @@ export class Func325 implements IFuncOrigin {
 			if (!dev) return null;
 			const point = helper.GetPoint(dev.x, dev.y, center);
 			thisScript.regionClick([[point.x - 2, point.y - 2, point.x + 2, point.y + 2, 300 + (attempt === 0 ? D6M_STEP_EXTRA_MS : 0)]]);
-			lastActiveAt = now();
+			touchActive();
 			return dev;
 		};
 
@@ -1233,155 +1136,142 @@ export class Func325 implements IFuncOrigin {
 		};
 
 		const startQuit = (reason: string, menuOpen = false): boolean => {
-			if (quitStage) return true;
-			pendingQuit = true;
-			quitStage = 'menu';
-			quitStageAt = now();
-			quitOptionClicked = false;
-			quitOptionClicks = 0;
-			quitDoubleAt = 0;
-			quitDoubleClicks = 0;
-			lastDoubleUseAt = 0;
-			settleClickCount = 0;
-			lastSettleClickAt = 0;
-			mapStableSig = '';
-			nodeClick = null;
-			islandWaitSince = 0;
-			rowChangedAt = 0;
-			abortReason = abortReason || reason;
-			d6jueAnalysisLog('mark.quit.start', {
-				reason: abortReason,
-				row: lastMapSig,
-				entered: runEnteredTarget,
-				handled: runHandledTarget,
+			if (g.d6mQuit) return true;
+			const run = ensureRun();
+			run.pendingQuit = true;
+			run.nodeClick = null;
+			run.islandWaitSince = 0;
+			run.rowChangedAt = 0;
+			run.abortReason = run.abortReason || reason;
+			g.d6mQuit = {
+				stage: 'menu',
+				stageAt: now(),
+				optionClicked: false,
+				optionClicks: 0,
+				doubleAt: 0,
+				doubleClicks: 0,
+				lastDoubleAt: 0,
+				settleClicks: 0,
+				lastSettleAt: 0,
+			};
+			d6AnalysisLog('mark.quit.start', {
+				reason: run.abortReason,
+				row: run.lastMapSig,
+				entered: run.enteredTarget,
+				handled: run.handledTarget,
 			});
-			log(`放弃本局（${abortReason}）`);
+			log(`放弃本局（${run.abortReason}）`);
 			if (!menuOpen) clickBack(true);
 			return true;
 		};
 
 		const markTargetHandled = (type: string, via: string): void => {
-			runHandledTarget = true;
-			pendingQuit = true;
-			abortReason = 'target_' + via;
-			nodeClick = null;
-			islandWaitSince = 0;
-			rowChangedAt = 0;
-			d6jueAnalysisLog('mark.island.skip', { type, via, row: lastMapSig });
+			const run = ensureRun();
+			run.handledTarget = true;
+			run.pendingQuit = true;
+			run.abortReason = 'target_' + via;
+			run.nodeClick = null;
+			run.islandWaitSince = 0;
+			run.rowChangedAt = 0;
+			d6AnalysisLog('mark.island.skip', { type, via, row: run.lastMapSig });
 			log(`跳过${type}（${via}），准备放弃本局`);
 		};
 
-		// ---- 主地图：读第一层并点一个目标 ----
+		// ---- 主地图 ----
 		const handleMap = (): boolean => {
+			const run = ensureRun();
 			const t = now();
-			if (pendingQuit) return startQuit(abortReason || 'pending');
+			if (run.pendingQuit) return startQuit(run.abortReason || 'pending');
 
-			// 点击后行已变化 = 点击生效。先别放弃，给事件岛界面留宽限：
-			// 神秘/混沌等界面会在这段时间出现并接管；一直停在主地图才收尾。
-			if (rowChangedAt > 0) {
-				if (t - rowChangedAt < D6M_ROW_CHANGE_QUIT_GRACE_MS) return true;
-				rowChangedAt = 0;
-				runEnteredTarget = true;
-				pendingQuit = true;
-				abortReason = 'row_changed';
-				d6jueAnalysisLog('mark.map.row_changed_quit', {});
+			if (run.rowChangedAt > 0) {
+				if (t - run.rowChangedAt < D6M_ROW_CHANGE_QUIT_GRACE_MS) return true;
+				run.rowChangedAt = 0;
+				run.enteredTarget = true;
 				return startQuit('row_changed');
 			}
 
-			if (nodeClick) {
-				const gap = t - nodeClick.at;
+			if (run.nodeClick) {
+				const gap = t - run.nodeClick.at;
 				if (gap < D6M_NODE_ENTER_WAIT_MS) return true;
 				const state = readMapState();
 				if (state) {
 					const sig = rowSig(state);
-					if (sig !== nodeClick.rowSig) {
-						// 行已经变了：点击已生效，转成“等事件岛”，不再立即放弃本局。
-						const fromSig = nodeClick.rowSig;
-						runEnteredTarget = true;
-						nodeClick = null;
-						islandWaitSince = 0;
-						rowChangedAt = now();
-						d6jueAnalysisLog('mark.map.row_changed', { from: fromSig, to: sig });
+					if (sig !== run.nodeClick.rowSig) {
+						const fromSig = run.nodeClick.rowSig;
+						run.enteredTarget = true;
+						run.nodeClick = null;
+						run.islandWaitSince = 0;
+						run.rowChangedAt = now();
+						d6AnalysisLog('mark.map.row_changed', { from: fromSig, to: sig });
 						log(`点击后地图行变化 ${fromSig} → ${sig}，等待事件岛界面`);
 						return true;
 					}
 				}
-				if (nodeClick.attempts >= D6M_NODE_MAX_ATTEMPTS) {
-					nodeClick = null;
-					rowChangedAt = 0;
-					pendingQuit = true;
-					abortReason = 'click_timeout';
+				if (run.nodeClick.attempts >= D6M_NODE_MAX_ATTEMPTS) {
+					run.nodeClick = null;
+					run.rowChangedAt = 0;
 					saveDebugShot('click_timeout', { retries: D6M_NODE_MAX_ATTEMPTS });
 					return startQuit('click_timeout');
 				}
-				const dev = clickMapSlot(nodeClick.slotIndex, nodeClick.attempts);
-				nodeClick.attempts++;
-				nodeClick.at = now();
-				log(`补点${nodeClick.type}（第${nodeClick.attempts}次）${dev ? `@${dev.x},${dev.y}` : ''}`);
-				d6jueAnalysisLog('mark.map.retry', {
-					type: nodeClick.type,
-					attempt: nodeClick.attempts,
+				const dev = clickMapSlot(run.nodeClick.slotIndex, run.nodeClick.attempts);
+				run.nodeClick.attempts++;
+				run.nodeClick.at = now();
+				log(`补点${run.nodeClick.type}（第${run.nodeClick.attempts}次）${dev ? `@${dev.x},${dev.y}` : ''}`);
+				d6AnalysisLog('mark.map.retry', {
+					type: run.nodeClick.type,
+					attempt: run.nodeClick.attempts,
 					dev: dev ? `${dev.x},${dev.y}` : '',
 				});
 				return true;
 			}
 
-			const state = readMapState();
+			let state = readMapState();
 			if (!state) {
-				if (!mapNullSince) mapNullSince = now();
-				if (t - mapNullSince >= D6M_MAP_NULL_TIMEOUT_MS) {
-					mapNullSince = 0;
-					pendingQuit = true;
-					abortReason = 'map_unreadable';
+				if (!run.mapNullSince) run.mapNullSince = now();
+				if (t - run.mapNullSince >= D6M_MAP_NULL_TIMEOUT_MS) {
+					run.mapNullSince = 0;
 					saveDebugShot('map_unreadable');
 					return startQuit('map_unreadable');
 				}
 				return true;
 			}
-			mapNullSince = 0;
+			run.mapNullSince = 0;
 
+			// 原地跨帧确认首行签名停稳，过滤开局/转场残帧。
 			const sig = rowSig(state);
-			if (sig !== mapStableSig) {
-				mapStableSig = sig;
-				mapStableAt = t;
+			sleep(D6M_MAP_STABLE_MS);
+			thisScript.keepScreen();
+			const state2 = readMapState();
+			if (!state2 || rowSig(state2) !== sig) {
 				return true;
 			}
-			if (t - mapStableAt < D6M_MAP_STABLE_MS) return true;
-			lastMapSig = sig;
+			state = state2;
+			run.lastMapSig = sig;
 
 			const target = chooseTarget(state);
 			if (!target) {
 				const hasUnknown = state.reachable.some(node => node.type === 'unknown');
 				if (hasUnknown) {
-					if (!noTargetSince) noTargetSince = t;
-					if (t - noTargetSince < D6M_UNKNOWN_GRACE_MS) return true;
+					if (!run.noTargetSince) run.noTargetSince = now();
+					if (now() - run.noTargetSince < D6M_UNKNOWN_GRACE_MS) return true;
 				}
-				pendingQuit = true;
-				abortReason = 'no_target';
-				d6jueAnalysisLog('mark.map.no_target', {
+				d6AnalysisLog('mark.map.no_target', {
 					row: sig,
 					nodes: state.reachable.map(node => `${node.type}:${node.score.toFixed(2)}`).join('|'),
 				});
 				log(`第一层 ${sig || '(空)'} 没有可跳过节点，放弃本局`);
 				return startQuit('no_target');
 			}
-			noTargetSince = 0;
+			run.noTargetSince = 0;
 
 			const slotIndex = pickSlotIndex(state.reachable.length, target.index);
-			if (slotIndex < 0) {
-				pendingQuit = true;
-				abortReason = 'slot_invalid';
-				return startQuit('slot_invalid');
-			}
+			if (slotIndex < 0) return startQuit('slot_invalid');
 			const dev = clickMapSlot(slotIndex, 0);
-			if (!dev) {
-				pendingQuit = true;
-				abortReason = 'slot_unmapped';
-				return startQuit('slot_unmapped');
-			}
-			runEnteredTarget = true;
-			nodeClick = { at: now(), rowSig: sig, slotIndex, type: target.type, attempts: 1 };
-			d6jueAnalysisLog('mark.map.click', {
+			if (!dev) return startQuit('slot_unmapped');
+
+			run.enteredTarget = true;
+			run.nodeClick = { at: now(), rowSig: sig, slotIndex, type: target.type, attempts: 1 };
+			d6AnalysisLog('mark.map.click', {
 				row: sig,
 				type: target.type,
 				score: Number(target.score.toFixed(3)),
@@ -1399,111 +1289,93 @@ export class Func325 implements IFuncOrigin {
 					: detect(OP.CHEST_JUE, '六道印记_混沌秘宝_觉', D6M_CHEST_SIMILAR) ? { index: OP.CHEST_JUE, via: 'jue' }
 						: null;
 			if (!chest) return false;
-			ensureRunActive();
-			if (!chestLeave) chestLeave = { via: chest.via, at: now(), attempts: 0 };
-			if (chestLeave.attempts === 0 || (chestLeave.attempts === 1 && now() - chestLeave.at >= D6M_CHEST_RETRY_MS)) {
-				if (clickOperator(chest.index, chestLeave.attempts === 0)) {
-					chestLeave.attempts++;
-					d6jueAnalysisLog('mark.chest.leave', { via: chestLeave.via, attempt: chestLeave.attempts, row: lastMapSig });
+			const run = ensureRun();
+			if (!run.chestLeave) run.chestLeave = { via: chest.via, at: now(), attempts: 0 };
+			if (run.chestLeave.attempts === 0 || (run.chestLeave.attempts === 1 && now() - run.chestLeave.at >= D6M_CHEST_RETRY_MS)) {
+				if (clickOperator(chest.index, run.chestLeave.attempts === 0)) {
+					run.chestLeave.attempts++;
+					d6AnalysisLog('mark.chest.leave', { via: run.chestLeave.via, attempt: run.chestLeave.attempts, row: run.lastMapSig });
 				}
 			}
 			return true;
 		};
 
 		const handleIsland = (): boolean => {
-
-			// 神秘：两个地图、两个变体
+			const run = ensureRun();
 			if (detect(OP.MYSTERY_CI, '六道印记_神秘_茨木')) {
-				ensureRunActive();
-				clickOperator(OP.MYSTERY_CI, !runHandledTarget);
+				clickOperator(OP.MYSTERY_CI, !run.handledTarget);
 				markTargetHandled('神秘', 'ci');
 				return true;
 			}
 			if (detect(OP.MYSTERY_CONVERT_JUE, '六道印记_神秘转换_觉')) {
-				ensureRunActive();
-				clickOperator(OP.MYSTERY_CONVERT_JUE, !runHandledTarget);
+				clickOperator(OP.MYSTERY_CONVERT_JUE, !run.handledTarget);
 				markTargetHandled('神秘', 'jue_convert');
 				return true;
 			}
 			if (detect(OP.MYSTERY_FORGE_JUE, '六道印记_神秘仿造_觉')) {
-				ensureRunActive();
-				clickOperator(OP.MYSTERY_FORGE_JUE, !runHandledTarget);
+				clickOperator(OP.MYSTERY_FORGE_JUE, !run.handledTarget);
 				markTargetHandled('神秘', 'jue_forge');
 				return true;
 			}
 
-			// 孔雀国/香行域共用混沌标题，给宝匣「离开」按钮留入场时间。
 			const eliteCi = detect(OP.ELITE_CI, '六道印记_混沌精英_茨木');
 			if (eliteCi || detect(OP.ELITE_JUE, '六道印记_混沌之屿标题')) {
 				if (!eliteCi) {
-					if (!chaosTitleSeenAt) chaosTitleSeenAt = now();
-					if (now() - chaosTitleSeenAt < D6M_CHAOS_TITLE_GRACE_MS) return true;
+					if (!run.chaosTitleSeenAt) run.chaosTitleSeenAt = now();
+					if (now() - run.chaosTitleSeenAt < D6M_CHAOS_TITLE_GRACE_MS) return true;
 				}
-				ensureRunActive();
-				pendingQuit = true;
-				abortReason = 'chaos_elite';
-				nodeClick = null;
-				islandWaitSince = 0;
-				d6jueAnalysisLog('mark.island.elite', { row: lastMapSig });
+				d6AnalysisLog('mark.island.elite', { row: run.lastMapSig });
 				log('混沌是精英，直接放弃本局');
 				saveDebugShot('chaos_elite');
-				// 事件岛左上返回直接弹「暂时离开/放弃试炼」，必须进入退出流程，
-				// 不能只点返回后干等主地图（否则会卡在菜单上）。
 				return startQuit('chaos_elite');
 			}
-			chaosTitleSeenAt = 0;
+			run.chaosTitleSeenAt = 0;
 
-			// 以下都是误点兜底：先离开事件岛，再放弃本局。
 			if (detect(OP.NingxiSkip, '六道印记_宁息回血_茨木')) {
-				ensureRunActive();
 				clickOperator(OP.NingxiSkip);
 				markTargetHandled('宁息', 'skip');
 				return true;
 			}
 			if (detect(OP.NingxiShopCI, '六道印记_宁息商店_茨木')) {
-				ensureRunActive();
 				clickOperator(OP.NingxiShopCI);
 				markTargetHandled('宁息', 'shop_ci');
 				return true;
 			}
 			if (detect(OP.NingxiShopJUE, '六道印记_宁息商店_觉')) {
-				ensureRunActive();
 				clickOperator(OP.NingxiShopJUE);
 				markTargetHandled('宁息', 'shop_jue');
 				return true;
 			}
 			if (detect(OP.QuenlianExit, '六道印记_淬炼_茨木')) {
-				ensureRunActive();
 				clickOperator(OP.QuenlianExit);
 				markTargetHandled('淬炼', 'leave');
 				return true;
 			}
 			if (detect(OP.BloomLeaveJUE, '六道印记_绽放_觉')) {
-				ensureRunActive();
 				clickOperator(OP.BloomLeaveJUE);
 				markTargetHandled('绽放', 'leave');
 				return true;
 			}
 			if (detect(OP.BattleCI, '六道印记_鏖战_茨木') || detect(OP.BattleJUE, '六道印记_鏖战_觉')) {
-				ensureRunActive();
-				pendingQuit = true;
-				abortReason = 'battle_misclick';
-				nodeClick = null;
-				islandWaitSince = 0;
-				d6jueAnalysisLog('mark.island.battle', { row: lastMapSig });
+				d6AnalysisLog('mark.island.battle', { row: run.lastMapSig });
 				log('误入鏖战，直接放弃本局');
 				return startQuit('battle_misclick');
 			}
 			return false;
 		};
 
-		// ---- 放弃挑战：固定坐标走完整退出链（大号-1 实机标定） ----
+		// ---- 放弃挑战 ----
 		const failQuit = (reason: string): boolean => {
+			const quit = g.d6mQuit;
 			const msg = `六道印记速刷：${reason}，脚本停止（请补退出界面取点）`;
 			log(msg);
-			d6jueAnalysisLog('mark.quit.fail', { reason, stage: quitStage, optionClicks: quitOptionClicks, doubleClicks: quitDoubleClicks });
-			quitStage = '';
-			pendingQuit = false;
+			d6AnalysisLog('mark.quit.fail', {
+				reason,
+				stage: quit ? quit.stage : '',
+				optionClicks: quit ? quit.optionClicks : 0,
+				doubleClicks: quit ? quit.doubleClicks : 0,
+			});
+			g.d6mQuit = null;
 			saveDebugShot('quit_fail', { reason });
 			thisScript.myToast(msg, 5000);
 			thisScript.rerun('__停止脚本__');
@@ -1511,9 +1383,11 @@ export class Func325 implements IFuncOrigin {
 		};
 
 		const handleQuit = (): boolean => {
+			const quit = g.d6mQuit;
+			if (!quit) return false;
+			const run = ensureRun();
 			const t = now();
 
-			// 1. 已回到具体入口（净佛刹/孔雀国/香行域「开启」）：本局彻底结束。
 			const lobbyCi = detect(OP.START_CI, '六道印记_大厅_茨木');
 			const lobbyJue = lobbyCi ? false : detect(OP.START_JUE, '六道印记_大厅_觉');
 			const lobbyXiang = lobbyCi || lobbyJue ? false : detect(OP.START_XIANG, '六道印记_大厅_香行域');
@@ -1521,8 +1395,7 @@ export class Func325 implements IFuncOrigin {
 				completeRun('quit_ok');
 				return true;
 			}
-			// 只在确认放弃后用标题和小地图兜底，避免菜单遮罩导致小地图读空而提前报成功。
-			const lobbyByTitle = quitStage !== 'menu' && (detect(OP.TITLE_CI, '六道印记_净佛刹标题')
+			const lobbyByTitle = quit.stage !== 'menu' && (detect(OP.TITLE_CI, '六道印记_净佛刹标题')
 				|| detect(OP.TITLE_JUE, '六道印记_孔雀国标题')
 				|| detect(OP.TITLE_XIANG, '六道印记_香行域标题'))
 				&& !readMapState();
@@ -1531,65 +1404,51 @@ export class Func325 implements IFuncOrigin {
 				return true;
 			}
 
-			// 2. 六道之门选择大厅：点当前门的竖幅回到具体入口。
 			if (detect(OP.HALL, '六道印记_六道之门大厅')) {
 				clickOperator(OP.HALL, true);
 				log('六道之门大厅：点当前门回入口');
-				d6jueAnalysisLog('mark.quit.hall', { map: mapKind });
-				quitStageAt = t;
+				d6AnalysisLog('mark.quit.hall', { map: g.d6mMapKind });
+				quit.stageAt = t;
 				return true;
 			}
-
-			// 3. 御神详情页：左上返回大厅。
 			if (detect(OP.GOD, '六道印记_御神页')) {
 				clickBack(true);
 				log('御神页：返回大厅');
-				d6jueAnalysisLog('mark.quit.god', {});
+				d6AnalysisLog('mark.quit.god', {});
 				return true;
 			}
-
-			// 4. 获得经验 / 御神升级页：点空白跳过，不进入御神详情。
 			if (detect(OP.ABANDON_EXP, '六道印记_获得经验')) {
 				clickOperator(OP.ABANDON_EXP, true);
 				log('获得经验：点空白跳过');
-				d6jueAnalysisLog('mark.quit.exp', {});
+				d6AnalysisLog('mark.quit.exp', {});
 				return true;
 			}
-
-			// 5. 获得奖励 4 件面板：点面板外空白关闭。
 			if (detect(OP.ABANDON_REWARD, '六道印记_获得奖励4件')) {
 				clickOperator(OP.ABANDON_REWARD, true);
 				log('获得奖励：点空白关闭');
-				d6jueAnalysisLog('mark.quit.reward', {});
+				d6AnalysisLog('mark.quit.reward', {});
 				return true;
 			}
 
-			// 6. 旧版/常规结算面板兜底（323/324 取点）。
-			const settleNow = now();
-			if (settleNow - lastSettleClickAt > D6M_SETTLE_CLICK_RESET_MS) settleClickCount = 0;
+			if (t - quit.lastSettleAt > D6M_SETTLE_CLICK_RESET_MS) quit.settleClicks = 0;
 			if (oper([OP.SETTLE_CI, OP.REWARD_JUE, OP.STATS_CI, OP.SETTLE_JUE, OP.STATS_XIANG], '六道印记_结算面板')) {
-				settleClickCount++;
-				lastSettleClickAt = now();
-				if (settleClickCount > D6M_SETTLE_CLICK_MAX) {
+				quit.settleClicks++;
+				quit.lastSettleAt = now();
+				if (quit.settleClicks > D6M_SETTLE_CLICK_MAX) {
 					return failQuit('结算面板连续点击未退出');
 				}
 				return true;
 			}
 
-			if (quitStage === 'menu') {
-				// 先等返回键/菜单动画起动，避免菜单还没渲染出来就误判「退出菜单未出现」。
-				if (t - quitStageAt < D6M_QUIT_MENU_SETTLE_MS) return true;
-				const requiresMenu = mapKind === 'xiang' || abortReason === 'resume_quit_menu';
-				// 香行域退出菜单取点用于防盲点：菜单已经不在时不要再点「放弃试炼」。
-				// 注意：点过选项之后菜单本来就会关闭，此时不能再做“菜单不在”判断，否则会抢在确认框之前失败。
-				if (!quitOptionClicked && requiresMenu) {
-					const menuVisible = detect(OP.QUIT_MENU, '六道印记_香行域退出菜单');
-					if (!menuVisible) {
-						// 菜单动画还没结束，再等一段宽限。
-						if (t - quitStageAt < D6M_QUIT_MENU_GRACE_MS) return true;
+			if (quit.stage === 'menu') {
+				if (t - quit.stageAt < D6M_QUIT_MENU_SETTLE_MS) return true;
+				const requiresMenu = g.d6mMapKind === 'xiang' || run.abortReason === 'resume_quit_menu';
+				if (!quit.optionClicked && requiresMenu) {
+					if (!detect(OP.QUIT_MENU, '六道印记_香行域退出菜单')) {
+						if (t - quit.stageAt < D6M_QUIT_MENU_GRACE_MS) return true;
 						if (detect(OP.MAP_XIANG, '六道印记_香行域主地图')) {
-							quitOptionClicked = false;
-							quitStageAt = t;
+							quit.optionClicked = false;
+							quit.stageAt = t;
 							clickBack();
 							log('退出菜单已消失，重新点左上返回打开菜单');
 							return true;
@@ -1597,156 +1456,137 @@ export class Func325 implements IFuncOrigin {
 						return failQuit('退出菜单未出现');
 					}
 				}
-				if (!quitOptionClicked) {
+				if (!quit.optionClicked) {
 					clickOperator(OP.QUIT_OPTION, true);
-					quitOptionClicked = true;
-					quitOptionClicks++;
-					quitStageAt = t;
-					log(`点击放弃试炼（第${quitOptionClicks}次）`);
-					d6jueAnalysisLog('mark.quit.option', { n: quitOptionClicks });
+					quit.optionClicked = true;
+					quit.optionClicks++;
+					quit.stageAt = t;
+					log(`点击放弃试炼（第${quit.optionClicks}次）`);
+					d6AnalysisLog('mark.quit.option', { n: quit.optionClicks });
 					return true;
 				}
-				// 等「是否放弃前行」确认框
 				if (detect(OP.DIALOG, '六道印记_放弃前行确认框')) {
 					clickDialogConfirm(true);
-					quitStage = 'confirm';
-					quitStageAt = t;
-					quitDoubleAt = t + D6M_QUIT_DOUBLE_DELAY_MS;
+					quit.stage = 'confirm';
+					quit.stageAt = t;
+					quit.doubleAt = t + D6M_QUIT_DOUBLE_DELAY_MS;
 					log('确认放弃前行');
-					d6jueAnalysisLog('mark.quit.confirm', {});
+					d6AnalysisLog('mark.quit.confirm', {});
 					return true;
 				}
-				if (t - quitStageAt >= D6M_QUIT_CONFIRM_RETRY_MS && quitOptionClicks < D6M_QUIT_CONFIRM_MAX
+				if (t - quit.stageAt >= D6M_QUIT_CONFIRM_RETRY_MS && quit.optionClicks < D6M_QUIT_CONFIRM_MAX
 					&& (!requiresMenu || detect(OP.QUIT_MENU, '六道印记_退出菜单'))) {
 					clickOperator(OP.QUIT_OPTION);
-					quitOptionClicks++;
-					quitStageAt = t;
-					log(`未见放弃前行确认框，再点放弃试炼（第${quitOptionClicks}次）`);
+					quit.optionClicks++;
+					quit.stageAt = t;
+					log(`未见放弃前行确认框，再点放弃试炼（第${quit.optionClicks}次）`);
 					return true;
 				}
-				if (t - quitStageAt > D6M_QUIT_TIMEOUT_MS) {
+				if (t - quit.stageAt > D6M_QUIT_TIMEOUT_MS) {
 					return failQuit('未出现放弃前行确认框');
 				}
 				return true;
 			}
 
-			// 双倍弹窗有专属颜色模板；只在已识别的弹窗上点「使用」，避免在退场动画中盲点奖励。
 			const doubleDialogIndex = detectDoubleBlessing();
-			if (doubleDialogIndex >= 0 && t >= quitDoubleAt && quitDoubleClicks < D6M_QUIT_DOUBLE_MAX
-					&& (quitDoubleClicks === 0 || t - lastDoubleUseAt >= D6M_QUIT_DOUBLE_RETRY_MS)) {
-				if (clickDoubleUse(doubleDialogIndex)) {
-					quitDoubleClicks++;
-					lastDoubleUseAt = t;
-					quitDoubleAt = t + D6M_QUIT_DOUBLE_RETRY_MS;
-					quitStageAt = t;
-					log(`使用双倍掉落（第${quitDoubleClicks}次）`);
-					d6jueAnalysisLog('mark.quit.double_use', { n: quitDoubleClicks, map: mapKind });
+			if (doubleDialogIndex >= 0 && t >= quit.doubleAt && quit.doubleClicks < D6M_QUIT_DOUBLE_MAX
+				&& (quit.doubleClicks === 0 || t - quit.lastDoubleAt >= D6M_QUIT_DOUBLE_RETRY_MS)) {
+				if (clickOperator(doubleDialogIndex, true)) {
+					quit.doubleClicks++;
+					quit.lastDoubleAt = t;
+					quit.doubleAt = t + D6M_QUIT_DOUBLE_RETRY_MS;
+					quit.stageAt = t;
+					log(`使用双倍掉落（第${quit.doubleClicks}次）`);
+					d6AnalysisLog('mark.quit.double_use', { n: quit.doubleClicks, map: g.d6mMapKind });
 					return true;
 				}
 			}
 
-			// 双倍弹窗消失后才处理后续提示：仍可识别标准确认框时，按余额不足处理。
 			const confirmDialog = detect(OP.DIALOG, '六道印记_放弃前行或万相赐福提示');
-			if (confirmDialog && quitDoubleClicks > 0 && t - lastDoubleUseAt >= D6M_QUIT_DOUBLE_RETRY_MS) {
-				clickDevRect(550, 355, 572, 377, 250); // 不再提醒
-				clickDevRect(455, 418, 600, 462, 400); // 取消
-				quitDoubleClicks = D6M_QUIT_DOUBLE_MAX;
-				quitStageAt = t;
+			if (confirmDialog && quit.doubleClicks > 0 && t - quit.lastDoubleAt >= D6M_QUIT_DOUBLE_RETRY_MS) {
+				clickDevRect(550, 355, 572, 377, 250);
+				clickDevRect(455, 418, 600, 462, 400);
+				quit.doubleClicks = D6M_QUIT_DOUBLE_MAX;
+				quit.stageAt = t;
 				log('万相赐福不足：勾选不再提醒并取消购买');
-				d6jueAnalysisLog('mark.quit.purchase_cancel', {});
+				d6AnalysisLog('mark.quit.purchase_cancel', {});
 				return true;
 			}
-			if (confirmDialog && quitDoubleClicks === 0) {
+			if (confirmDialog && quit.doubleClicks === 0) {
 				clickDialogConfirm();
-				quitStageAt = t;
-				quitDoubleAt = t + D6M_QUIT_DOUBLE_DELAY_MS;
+				quit.stageAt = t;
+				quit.doubleAt = t + D6M_QUIT_DOUBLE_DELAY_MS;
 				log('再次确认放弃前行');
 				return true;
 			}
 
-			if (t - quitStageAt > D6M_QUIT_TIMEOUT_MS) {
+			if (t - quit.stageAt > D6M_QUIT_TIMEOUT_MS) {
 				return failQuit('放弃结算流程超时');
 			}
 			return true;
 		};
 
 		// ===================== 七、识别链 =====================
-		if (quitStage) return handleQuit();
-		// 重启速刷时直接接手已打开的退出菜单，不再点左上返回。
-		if (!runActive && detect(OP.QUIT_MENU, '六道印记_退出菜单')) {
-			ensureRunActive();
+		if (g.d6mQuit) return handleQuit();
+		if (!g.d6mRun && detect(OP.QUIT_MENU, '六道印记_退出菜单')) {
+			ensureRun();
 			return startQuit('resume_quit_menu', true);
 		}
 
-		// 标准米色确认框：
-		// - 开局三选一点过之后（openingPickAt 有效）→ 「是否花费50购买…」：勾不再提醒 + 取消；
-		// - 其它情况（如香行域「御魂装配不全是否继续」）→ 点右侧确定继续。
-		// 注意：不能再用宽松米色找色/OCR，香行域主地图本身就有大片米绿色会误命中并卡住 OCR。
 		if (detect(OP.DIALOG, '六道印记_标准确认框')) {
-			if (openingPickAt > 0 && now() - openingPickAt < 6000) {
-				clickDevRect(438, 472, 462, 494, 220); // 不再提醒复选框
-				clickDevRect(470, 472, 500, 494, 220); // 不再提醒文字
-				clickDevRect(455, 505, 495, 540, 400); // 取消
-				openingPickAt = 0;
+			const run = g.d6mRun;
+			if (run && run.openingPickAt > 0 && now() - run.openingPickAt < 6000) {
+				clickDevRect(438, 472, 462, 494, 220);
+				clickDevRect(470, 472, 500, 494, 220);
+				clickDevRect(455, 505, 495, 540, 400);
+				run.openingPickAt = 0;
 				log('开局购买弹窗：勾选不再提醒并取消');
-				d6jueAnalysisLog('mark.opening.purchase_cancel', { ocr: 0 });
+				d6AnalysisLog('mark.opening.purchase_cancel', { ocr: 0 });
 			} else {
 				clickDialogConfirm();
 				log('标准确认框：点确定继续');
-				d6jueAnalysisLog('mark.dialog.confirm', {});
+				d6AnalysisLog('mark.dialog.confirm', {});
 			}
 			return true;
 		}
 
 		detectMapKind();
 
-		// 入口大厅：结束上一局 / 检查局数 / 开新局。
 		const lobbyCi = detect(OP.START_CI, '六道印记_大厅_茨木');
 		const lobbyJue = lobbyCi ? false : detect(OP.START_JUE, '六道印记_大厅_觉');
 		const lobbyXiang = lobbyCi || lobbyJue ? false : detect(OP.START_XIANG, '六道印记_大厅_香行域');
 		if (lobbyCi || lobbyJue || lobbyXiang) {
-			if (pendingQuit) completeRun('quit_ok');
-			// 点过「开启」但 30 秒仍停在大厅：多半是体力不足/按钮被挡，停止而不是无意义连点。
-			if (runActive && !runEnteredTarget && runBeginAt > 0 && now() - runBeginAt > 30000) {
+			if (g.d6mRun && g.d6mRun.pendingQuit) completeRun('quit_ok');
+			const run = g.d6mRun;
+			if (run && !run.enteredTarget && now() - run.beginAt > 30000) {
 				const msg = '点开启后30秒仍未进入试炼选择，停止脚本';
 				log(msg);
-				d6jueAnalysisLog('mark.start.timeout', { gap: now() - runBeginAt });
+				d6AnalysisLog('mark.start.timeout', { gap: now() - run.beginAt });
 				thisScript.myToast(msg, 4000);
 				thisScript.rerun('__停止脚本__');
 				return true;
 			}
 			const overTimes = Math.floor(Number(conf.overTimes) || 0);
-			if (overTimes > 0 && times > 0 && times >= overTimes) {
+			if (overTimes > 0 && g.d6mTimes > 0 && g.d6mTimes >= overTimes) {
 				log(`已达到${overTimes}局，切换方案 ${conf.next_scheme || '返回庭院'}`);
-				d6jueAnalysisLog('mark.run.over_times', { times, overTimes });
-				runActive = false;
+				d6AnalysisLog('mark.run.over_times', { times: g.d6mTimes, overTimes });
+				g.d6mRun = null;
 				thisScript.rerun(conf.next_scheme || '返回庭院');
 				sleep(1000);
 				return true;
 			}
-			const firstStartClick = !runActive;
+			const firstStartClick = !g.d6mRun;
 			beginRun();
 			clickOperator(lobbyCi ? OP.START_CI : (lobbyJue ? OP.START_JUE : OP.START_XIANG), firstStartClick);
-			d6jueAnalysisLog('mark.start.click', { times, map: mapKind });
+			d6AnalysisLog('mark.start.click', { times: g.d6mTimes, map: g.d6mMapKind });
 			return true;
 		}
 
-		// 开局链：上阵 → 确定 → 法器/舞技 → 初始技能（后两次三选一都随机）
 		if (detect(OP.XIANG_ENTRY, '六道印记_香行域_确定或上阵开启')) {
 			beginRun();
-			// 界面有较长过渡动画：首次出现后等动画播完再点，避免第一下点空。
-			const tNow = now();
-			if (!xiangEntrySeenAt || tNow - xiangEntryLastSeenAt > 500) {
-				xiangEntrySeenAt = tNow;
-				xiangEntryLastSeenAt = tNow;
-				return true;
-			}
-			xiangEntryLastSeenAt = tNow;
-			if (tNow - xiangEntrySeenAt < D6M_ENTRY_SETTLE_MS) return true;
-			xiangEntrySeenAt = 0;
-			xiangEntryLastSeenAt = 0;
+			if (!waitEntrySettled(OP.XIANG_ENTRY, '六道印记_香行域_确定或上阵开启')) return true;
 			clickOperator(OP.XIANG_ENTRY, true);
-			d6jueAnalysisLog('mark.opening.entry_click', { wait: D6M_ENTRY_SETTLE_MS });
+			d6AnalysisLog('mark.opening.entry_click', { wait: D6M_ENTRY_SETTLE_MS });
 			return true;
 		}
 		if (oper([OP.DEPLOY_CI, OP.DEPLOY_JUE], '六道印记_上阵开启')) {
@@ -1771,31 +1611,19 @@ export class Func325 implements IFuncOrigin {
 			|| detect(OP.SKILL_JUE, '六道印记_初始技能_觉')
 			|| detect(OP.SKILL_XIANG, '六道印记_初始技能_香行域')) {
 			beginRun();
-			if (mapKind === 'xiang') {
-				const tNow = now();
-				if (!xiangSkillSeenAt || tNow - xiangSkillLastSeenAt > 500) {
-					xiangSkillSeenAt = tNow;
-					xiangSkillLastSeenAt = tNow;
-					return true;
-				}
-				xiangSkillLastSeenAt = tNow;
-				if (tNow - xiangSkillSeenAt < D6M_ENTRY_SETTLE_MS) return true;
-				xiangSkillSeenAt = 0;
-				xiangSkillLastSeenAt = 0;
-			}
+			if (g.d6mMapKind === 'xiang' && !waitEntrySettled(OP.SKILL_XIANG, '六道印记_初始技能_香行域')) return true;
 			clickRandomOpeningCard('skill');
 			return true;
 		}
 
-		// 结算/统计残留：先点掉，再回到大厅。
 		if (oper([OP.SETTLE_CI, OP.REWARD_JUE, OP.STATS_CI, OP.SETTLE_JUE, OP.STATS_XIANG], '六道印记_结算残留')) {
 			return true;
 		}
 
-		// 宝匣必须先点右下「离开」，待主地图出现后才可放弃本局。
-		if (chestLeave && now() - chestLeave.at >= D6M_CHEST_EXIT_TIMEOUT_MS) {
+		const run = g.d6mRun;
+		if (run && run.chestLeave && now() - run.chestLeave.at >= D6M_CHEST_EXIT_TIMEOUT_MS) {
 			const msg = '六道印记速刷：点击宝匣离开后未回到主地图，脚本停止';
-			d6jueAnalysisLog('mark.chest.leave_timeout', { via: chestLeave.via, attempts: chestLeave.attempts });
+			d6AnalysisLog('mark.chest.leave_timeout', { via: run.chestLeave.via, attempts: run.chestLeave.attempts });
 			saveDebugShot('chest_leave_timeout');
 			thisScript.myToast(msg, 5000);
 			thisScript.rerun('__停止脚本__');
@@ -1803,44 +1631,39 @@ export class Func325 implements IFuncOrigin {
 		}
 		if (handleChest()) return true;
 
-		// 唤息只在主地图出现。
 		let onMap = detect(OP.HUANXI_GOLD, '六道印记_主地图唤息_亮')
 			|| detect(OP.HUANXI_GRAY, '六道印记_主地图唤息_暗')
 			|| detect(OP.MAP_XIANG, '六道印记_香行域主地图');
-		// 香行域唤息按钮的配色会随铃铛/主题变化，取点可能漏判；标题仍是「香行域」时直接读小地图兜底。
 		if (!onMap && detect(OP.TITLE_XIANG, '六道印记_香行域标题') && readMapState()) {
 			onMap = true;
-			if (!xiangMapFallbackLogged) {
-				xiangMapFallbackLogged = true;
+			const curRun = ensureRun();
+			if (!curRun.xiangFallbackLogged) {
+				curRun.xiangFallbackLogged = true;
 				log('香行域主地图：唤息取点未命中，已改用小地图识别');
-				d6jueAnalysisLog('mark.map.xiang_fallback', {});
+				d6AnalysisLog('mark.map.xiang_fallback', {});
 			}
 		}
 		if (onMap) {
-			ensureRunActive();
-			chaosTitleSeenAt = 0;
-			if (chestLeave) {
-				const via = chestLeave.via;
-				chestLeave = null;
+			const curRun = ensureRun();
+			curRun.chaosTitleSeenAt = 0;
+			if (curRun.chestLeave) {
+				const via = curRun.chestLeave.via;
+				curRun.chestLeave = null;
 				markTargetHandled('混沌宝匣', via);
 			}
 			return handleMap();
 		}
-		if (chestLeave) return true;
+		if (g.d6mRun && g.d6mRun.chestLeave) return true;
 
-		// 事件岛
 		if (handleIsland()) return true;
 
-		// 点了节点 / 行已变化后，既不在主地图、也不认识任何事件岛：兜底放弃本局。
-		if (nodeClick || rowChangedAt > 0) {
-			if (!islandWaitSince) islandWaitSince = now();
-			if (now() - islandWaitSince >= D6M_ISLAND_UNKNOWN_TIMEOUT_MS) {
+		if (g.d6mRun && (g.d6mRun.nodeClick || g.d6mRun.rowChangedAt > 0)) {
+			const curRun = g.d6mRun;
+			if (!curRun.islandWaitSince) curRun.islandWaitSince = now();
+			if (now() - curRun.islandWaitSince >= D6M_ISLAND_UNKNOWN_TIMEOUT_MS) {
 				log('进入未知事件岛，直接放弃本局');
-				d6jueAnalysisLog('mark.island.unknown', { row: lastMapSig, wait: now() - islandWaitSince });
-				saveDebugShot('island_unknown', { row: lastMapSig });
-				nodeClick = null;
-				islandWaitSince = 0;
-				rowChangedAt = 0;
+				d6AnalysisLog('mark.island.unknown', { row: curRun.lastMapSig, wait: now() - curRun.islandWaitSince });
+				saveDebugShot('island_unknown', { row: curRun.lastMapSig });
 				return startQuit('island_unknown');
 			}
 			return true;

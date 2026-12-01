@@ -72,11 +72,6 @@ deploy.ps1
 # next.js build output
 .next
 
-# auto-select tool
-tools/autoSelect/dist/
-tools/autoSelect/out/
-tools/autoSelect/samples/
-
-# Local d6jue debug logs / fixtures / test tooling
+# Local dev & test tools (kept locally only)
 .tmp/
-tools/d6jueMap/test/
+tools/

@@ -9,15 +9,7 @@
         "build": "npx webpack --config config/index.js --mode=production && node pack",
         "build2": "npx webpack --config config/index.js --mode=production",
         "startvue": "npx webpack --config config/webpack.vue.config.js --watch --mode=development",
-        "vue": "npx webpack server --config config/webpack.vue.config.js --mode=development",
-        "auto-select": "tsc -p tools/autoSelect/tsconfig.json && node tools/autoSelect/dist/tools/autoSelect/cli.js",
-        "test:auto-select": "tsc -p tools/autoSelect/tsconfig.json && node tools/autoSelect/dist/tools/autoSelect/test/core.test.js",
-        "test:d6jue-map": "node tools/d6jueMap/test/runTests.js",
-        "test:d6jue-event": "node tools/d6jueMap/test/runEventTests.js",
-        "test:d6jue-counter": "node tools/d6jueMap/test/runCounterTests.js",
-        "test:d6jue-step": "node tools/d6jueMap/test/runStepTrackerTests.js",
-        "test:d6jue-log": "node tools/d6jueMap/test/runAnalyzeLogTests.js",
-        "test:d6-blessing": "node tools/d6jueMap/test/runBlessingTests.js"
+        "vue": "npx webpack server --config config/webpack.vue.config.js --mode=development"
     },
     "author": "",
     "license": "MIT",

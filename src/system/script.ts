@@ -24,8 +24,7 @@ import schedule, { Job } from '@/system/Schedule';
 import { MyFloaty } from '@/system/MyFloaty';
 import ncnnBgyx from '@/system/ncnn/ncnnBgyx';
 import { commonConfigVal } from '@/common/commonConfig';
-import { perfLogLine } from '@/common/perfLog';
-import { isD6DebugMode } from '@/common/d6jueVersion';
+import { perfLogLine, isD6DebugMode } from '@/common/d6Debug';
 
 /**
  * 脚本对象，一个程序只能有一个

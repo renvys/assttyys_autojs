@@ -1,116 +1,1659 @@
 import { IFuncOrigin, IFuncOperatorOrigin, IFuncOperator } from '@/interface/IFunc';
 import { Script } from '@/system/script';
-import { analyzeD6Map, pickD6MapChoice, d6MapSlotIndex, d6MapColName, D6_MINIMAP_DEV_REGION, warmUpD6Map, D6MapState } from '@/common/d6jueMap';
-import { detectD6BannerAnchor, downsampleD6BannerImage, D6BannerAnchor } from '@/common/d6jueBanner';
-import { recognizeD6StepCounter, D6StepCounterResult } from '@/common/d6jueStepCounter';
-import { D6StepTracker, D6StepCounterUpdate } from '@/common/d6jueStepTracker';
-import { bitmapToImageData } from '@/common/autoSelectBitmap';
-import { perfLogLine } from '@/common/perfLog';
-import { d6jueUnknownLog } from '@/common/d6jueLog';
-import { d6jueAnalysisLog, d6jueAnalysisSetRun, d6jueAnalysisPath } from '@/common/d6jueAnalysisLog';
-import { d6juePruneArtifacts } from '@/common/d6jueArtifacts';
-import { D6_LOGIC_VERSION, isD6DebugMode } from '@/common/d6jueVersion';
-import { createD6BlessingOperator } from '@/common/d6Blessing';
+import {
+	analyzeD6Map as analyzeCommonD6Map,
+	readD6MapIcons as readCommonD6MapIcons,
+	warmUpD6Map as warmUpCommonD6Map,
+	pickD6MapChoice,
+	d6MapSlotIndex,
+	d6MapColName,
+	bitmapToImageData,
+	ImageDataLike,
+	D6MapNodeType,
+	D6MapImageData,
+	D6MapPin,
+	D6MapNode,
+	D6MapState,
+	D6MapSlot,
+	D6MapChoice,
+	D6RawIconTemplate,
+	D6MinimapRegion,
+	D6MinimapOptions,
+	D6ShapeFallbackContext,
+	D6ShapeFallbackResult,
+} from '@/common/d6Tools';
+import {
+	perfLogLine,
+	d6AnalysisLog,
+	d6AnalysisSetRun,
+	d6AnalysisPath,
+	d6PruneArtifacts,
+	isD6DebugMode,
+} from '@/common/d6Debug';
 
 // const normal = -1; //定义常量
 const left = 0;
 const center = 1;
 const right = 2;
 
-let mapSwitchLogged = false;
-let unknownMapNotified = false;
-// 未知节点连续计时：退岛回图首帧偶发单帧半亮残影（下帧即恢复），连续持续满 10s 才写告警与弹提示；
-// 期间照旧暂停点击主地图，避免误点。
-let d6UnknownFirstTime = 0;
-let d6UnknownLastTime = 0;
-let mapWarmedUp = false;
-let mapReadCount = 0;
-let bossDetectLogged = false;
-let shopGridMissLogged = false;
-let shopEnterTime = 0;
-let lastWalletOcrTime = 0;
-// buff 等待期间已经并行跑过钱包 OCR 时，跳过本轮调用方紧接着的重复 OCR。
-let d6BuffWalletOcrSkipUntil = 0;
-// buff/舞技选择后锁住，直到选择界面消失，防止切换动画期间同一屏被重复点击、重复记账
-let buffSelectLockActive = false;
-let buffSelectLockStart = 0;
-let buffSelectLockUntil = 0;
-let buffSelectLockMs = 0;
-let buffSelectLockSample: D6RegionSample | null = null;
-// buff 界面卡面稳定状态：入场/刷新动画结束前读卡会一直读到上一组，
-// 必须等三张卡真正换完（卡面 hash 连续稳定）再扫描/决定下一次刷新。
-let d6BuffScreenSettled = false;
-let d6BuffRefreshCount = 0;
-let d6BuffRefreshFailCount = 0;
-let d6BuffLastRefreshTime = 0;
-let d6BuffScreenLastSeen = 0;
-// 最近一次选 buff 的时间：混沌精英第二组卡会沿用同一个 buff 界面（只换卡不换屏），
-// 命中时据此跳过入场等待；普通战斗的下一组 buff 界面间隔远大于 8s，不会误判。
-let d6BuffLastPickTime = 0;
-// 六道觉每座岛的进岛 +50、选 buff +100 各只记一次（混沌精英第 2/2 轮先回退第 1 轮预加）。
-// 岛屿 key 在点击主地图节点时更新，重试同一节点不会重置。
-let d6IslandKey = '';
-let d6IslandGainDone = false;
-// 商店/选buff刷新：点击后先挂起费用，等下一次 OCR 校验是否真的扣了
-let d6PendingRefreshCost = 0;
-let d6PendingRefreshSource = '';
-let d6PendingRefreshWalletBefore = 0;
-let d6PendingRefreshTime = 0;
-// 唤息：点击后等地图刷新确认，进入新地图才扣一次 300
-let d6HuanxiPending = false;
-let d6HuanxiPendingTime = 0;
-let d6HuanxiPendingSig = '';
-// 唤息后新地图行的候选签名：必须连续稳定一段时间才确认扣款，
-// 只有单帧变化（换图动画/淡入淡出）不算。
-let d6HuanxiCandidateSig = '';
-let d6HuanxiCandidateTime = 0;
-// 最近一次点掉「获得奖励」弹窗的完成时刻：战后退回地图存在约 1.25s 镜头下拉停稳/输入锁，
-// 而非战后（神秘/宁息/绽放/秘宝）退回地图无此长动画；据此区分两类回图的稳定等待。
-let d6LastRewardDismissTime = 0;
-// 最近一次点击右下角「离开」（绽放 / 混沌秘宝）的时刻：
-// 右下角「离开」与主地图右下角「唤息」位置完全重合，退出动画未播完前若二次命中会误点唤息并被 func 2 确认扣 300。
-let d6LastRightLeaveClickTime = 0;
-// 最近一次点击退出宁息商店的时刻与上一步点击的主地图槽位：
-// 实机 341 次样本显示：从最右侧 four-4（唤息宁息）退出后点击左侧槽位（three-left 等）时，
-// 3D 镜头向左回正在退店后 1.5~1.62s 尚未结束，会导致 80%+ 吞点击（step=17 8/8）；
-// 据此在点击前精准补等镜头回正，不拖慢其他岛屿和普通槽位。
-let d6LastShopExitTime = 0;
-let d6LastMapClickSlot = '';
-// 开局选完初始技能后的首次进图保护：首次见到主地图唤息时启动与战后一致的镜头解锁等待。
-let d6OpeningMapIntroPending = false;
-// 商店点击购买轰雷的最近一次点击区域与补点标记：首点未弹出确认框且轰雷仍在时补点 1 次，避免超时弃买。
-let d6ShopBuyLastOper: number[][] | null = null;
-let d6ShopBuyRetried = false;
-// 当前岛屿是否已计入一次选 buff +100（混沌精英第 2/2 轮触发 buff.continuation 时先回退第 1 轮预加，整岛只计一次）
-let d6IslandBuffGainDone = false;
-// 进入「舞技强化」前记录的 buff 卡面采样，供混沌精英第 1 轮选强化后复用提前解锁
-let d6PreSkillBuffSample: D6RegionSample | null = null;
-// 记录最近一次主动唤息对应的岛屿序号，防止同一行异常重复唤息
-let d6HuanxiUsedSeq = -1;
-// 按小地图画面哈希缓存识别结果，避免对像素未变化的同一帧重复跑 NCC
-let mapStateCache: { hash: string; state: D6MapState | null } | null = null;
-// 最近一次成功读取的小地图画面哈希：给步数状态机判断“点击后是否发生转场/动画”
-let lastMapHash = '';
-// 步数状态机：地图推进为主，右上角回合数字只做校验/恢复
-let stepTracker: D6StepTracker | null = null;
-// 同一次开局内重复命中「开启」只写一条分析日志
-let startRepeatIgnored = false;
-// 战斗失败收尾只做一次：弹窗可能有“放弃前行→确定放弃”两步
-let d6BattleFailHandled = false;
-// 回合数字读取缓存：同一地图行允许 300~500ms 后重读，避免换行动画/奖励弹窗期间一次 miss 就放弃
-let stepCounterRead: {
+const D6_LOGIC_VERSION = 'stepTransition1+clickDist1+buffSimilar1+buffWait4+clickSmall1+mapCache2+stepGuard1+clearedChaos1+twoRight1+buffCont1+huanxiDeduct2+buffFast1+battleFail1+initBuffRight1+mapFast1+settleReal2+buffFast2+postReward1+fastFlow2+refreshGuard1+openIntro2+shopRetry1+bannerFast1+huanxiAll1+mapRefine1+skillUnlock1+chaosWallet1+scaleFix1+logRotate1+shopCamera2+buffWait5+unknownDelay1';
+
+// ===================== 一、六道觉小地图识别（原 d6jueMap） =====================
+/**
+ * 六道觉（323，孔雀国）右上角小地图识别与地图结构推断。
+ *
+ * 复用 @/common/d6Tools 的公共检测与通用模板（鏖战/混沌/神秘），本文件仅保留：
+ * 1. 孔雀国独有亮色实机模板（宁息 / 绽放）；
+ * 2. 宁息/绽放的图例梯度方向形状补判（用于实机模板未覆盖的变体）；
+ * 3. 默认按孔雀国区域、阈值与模板调用公共引擎的兼容包装。
+ *
+ * 修改识别逻辑后必须运行 `npm run test:d6jue-map`，用例见 tools/d6jueMap/test/。
+ */
+
+export type {
+	D6MapNodeType,
+	D6MapImageData,
+	D6MapPin,
+	D6MapNode,
+	D6MapState,
+	D6MapSlot,
+	D6MapChoice,
+	D6RawIconTemplate,
+	D6MinimapRegion,
+	D6MinimapOptions,
+	D6ShapeFallbackContext,
+	D6ShapeFallbackResult,
+};
+
+export {
+	D6_MAP_SLOTS,
+	d6MapSlotFor,
+	pickD6MapChoice,
+	d6MapSlotIndex,
+	d6MapColName,
+} from '@/common/d6Tools';
+
+/** 孔雀国右上角小地图识别区域（1280x720 开发坐标，含边界） */
+export const D6_MINIMAP_DEV_REGION = { x0: 1060, y0: 0, x1: 1270, y1: 235 } as const;
+const D6JUE_BRIGHT_MEAN_DEFAULT = 150;
+const D6JUE_BRIGHT_MEAN_MIN = 135;
+const D6JUE_BRIGHT_MEAN_MAX = 160;
+
+export interface D6JueMinimapOptions extends Omit<D6MinimapOptions, 'region'> {
+	region?: D6MinimapRegion;
+	/** 禁用梯度形状补判 */
+	disableShapeFallback?: boolean;
+}
+
+/** 宁息/绽放形状补判：梯度方向相关分数下限 */
+const SHAPE_MIN_SCORE = 0.18;
+/** 宁息/绽放形状补判：模板边缘被实际像素边缘覆盖的比例下限（实心色块覆盖率很低） */
+const SHAPE_MIN_COVERAGE = 0.7;
+/** 宁息/绽放形状补判：两者分数差下限，避免模棱两可时误判 */
+const SHAPE_MIN_MARGIN = 0.015;
+
+/**
+ * 孔雀国独有亮色图标模板（宁息/绽放）：24x24 灰度内部区域。
+ * 与 @/common/d6Tools 内置公共模板（鏖战/混沌/神秘）合并使用。
+ */
+const D6JUE_EXTRA_TEMPLATES: readonly D6RawIconTemplate[] = [
+	{ key: 'ningxi_bright', type: '宁息', size: 24, data: '7d775c4542434244423f3f597a7b5c433f3c3a3837363838667c6850424443403e3d41597575563f3d3c3e3e3d3b3b395469745b4c42423d3d3f43576d6c513e3d3d41403f3d3c39495b69665547413c3d4046536f7064493d40403e3e3d3c3b424b5a675c4e42436084abb3bbbcbab3a182623f424242423d3f4b585f544d7db2ca4f3f54574b3e71cfb87f54454140413f424d5454504647988d4855554b459d7e3a3f4c433f3e4a4643465d574c45424a644c5251443a4a47433f40516d3d4b474644bce8b37850534b4a515149464b515a6ec4f4cd44444543418df9f9f9dfd3b79ea2a2a2a3bacaf0f6efef963f3e3f403f51aba4adc7eaf9f8eaddf0f2ede7c19bafa0503c414a433f5ad05558883a5863a1b499634646a5447bdf383952d8ac6958653ea1b2414750b3dba3404245cf7a3b61516c45729bd0bba5a1dfa0716075d4e4cd625b79a0cb939db9c8434765cf896dcfdcd3dcd6dad7d7d7d6c9d5d0dcb2599eb24654c6d8d35ac3e05245484a494c4d4c4b485edaa66ff3e3454863b19082cbce4a47434144474a4b46442fd0cd9693a243446a5c4c91d99a4548494647495d7c444241aad165455643454d435dbfd96a46494c494a52af8242424484d3a74f4f49766a415ec6c350474b4b456b92da6345494c6dcecc445149776a4671cbab4248484568bcc8d6515b565062bace684f48504c4ea8ca9649474545bfb89d9f6a955a4e52a1c6984f48484952cbbc814e474583c651a2a7aba0514c4890b3c64c45464889c2ad6a4c465e9e5664b4bbbb805c514e84adb783' },
+	{ key: 'zhanfang_bright', type: '绽放', size: 24, data: '42355950288b786384a0d3d6cfddcfa2876070a02d384a2f4a3dca9a334eb1e3f5d6ac8f8891add6fae5b4502374d03f47425238aef2face5639282752342b3b61c8faf3b7555d40c05048b6fbd0722e25253a89f9af3c27252c6cd3fac74c3e9d44b4f4af3e29262540c4f8addccd672525274cb0f6b85331adfaac412a272528ccdd863467e4db262627283da8f2b27dfac4342e30433f43f1a32e262d8fe6573c442f2d38baf8ceeb694274d9e4edcde46e26262741cac9eaeaca8b4173e4e6934db6dab77b7ab0de68271d2755dab38282aed6b45492ea4d45c4c0322625338fa853cf4595b3392c2c358fcf4f50bd343eb8c12626252634acc9bbc6b2422b2a29268bca4b23832e35a4e24f292a29509b712782b55b2d2b293bd8ba3d28682f2e7ad9a54f216aba968a4199a6bb67353f99e49c332a642f2d2f7bcfe6d7db45306fd7762f3cdad5d6da92392b2a632f2f3885c6b16d9d96659dc1a2637b9e61a5cca8472b296a2f3288cc85392b4387a5832c98a890392c356dd5962d29962f3eabab4b2b2a2b2b81702d988d312b2b2c2bbab43f29bd2540afa32c2e2d2d40bcc7bbbbbb412a2c2c297abe453fd06244b8ba5f44374aa08952943260b342393848a3bd4d5fbcb6578bc1c8ac8aadbe682c2e2d3eb5c19a98c2c0876ca399bf8a3f5f7aafbea2b2642b2d324cb189b5b87b5d3c83ce54b8b67a4e41453b4abc9e462d3b88c73e3639353c68bec2627fb3a3674033373d96bc854483bc9c3f342e3563acb16eb65880b6ac80423d484a83b59cbb8d4f493c347ab7ba7849' },
+];
+
+/**
+ * 宁息/绽放的“形状补充模板”。
+ * 这两类目前没有小地图实机截图，先用 d6jue_map_now.png 玩法说明里的图例图标
+ * 提取 24x24 灰度，再用梯度方向相关做补判。它只在 NCC 未命中时使用：
+ * - 宁息/绽放的线条风格与图例不同，但轮廓方向一致，梯度方向相关不依赖颜色/明暗；
+ * - 拿到实机小地图截图后，可把精确模板加到 D6JUE_EXTRA_TEMPLATES，形状补判会自动让位。
+ */
+const RAW_SHAPE_TEMPLATES: D6RawIconTemplate[] = [
+	{ key: 'shape_ningxi', type: '宁息', size: 24, data: 'cccccccccccbc8bfb1a2a0a0a0a0a7b3bec8cbcccccccccccccccccbcac4bca596afc2c6c6c1ad95a4b8c3cacbccccccccccccc8c0b4b7a19a928ca9a387a397a2b1abb9c2c8c9cbccccccbea794807b779e97b1a4978a6b7276909eb3c2c2c5cbcccab3abcba087777075807c74717586a0cb9db2c0c0c2c8c6bca693d1dcdbd7c3b6b5b7b7c5d9dddbcf8fadbdc0c1c1b6a4927386a1b1c8d0dbd9dadad0caafa18d7d9cabb8c0b7a5abb581724e86905d70d5cc765e8481567487c0b2aabfb3a48a94c3bdb1c6b28995d6d19a8eb2ccb8bdc49794b2c4b4ad8e9cc063abcfafadb3b5b4b3acacd0a97ec1929bbdc6b4b29bb4c886b7c4627a827973737066c0b393c4aaa8c1c5b4b0a3a2726ecbaf7ca6ab958da08e74b0c3706f9ea6bbc4b4a99d8c63aec38d89a788879fab82818dc09c639ba5b7c3b5a8a08b64b5b781948d85b7c38873857cbeb168a1a1b4c3b5abab817cb6b1769288bca8b178898376b0ba748fb0b7c4b9b0a87992b8a2768fac9a75aca6958576a0b79384b5bec6bcb0a485a9b6858192ac649d90af988e808fb0a58dacbcc5bcaf9ba5acac788a868874757797728c8a7daaadb09fbac6bcb69599aa9e5d6d745f5a54614e5b786d59a1a890a0bfc6bbbaac8496a06679a4a1a1a19f9ea2a77167a3918bb5c3c5bbbbba997b98a5a19f9e9e9e9f9ea0a0a1a5967ea5bec1c5bbbbbbb59e81859e9b989a9b9b9a999f9e8b8ba5babfc2c5bdbcbcbcbab5a5907b787c7f7e7d7a839db2c0c1bfc1c5c6bdbec0bfbcbbbab5ab9f9e9c9a9fa7b7c1c5c6c3c0c0c1c2' },
+	{ key: 'shape_zhanfang', type: '绽放', size: 24, data: 'bdb6b6b5b5b5b3b2b0ab9f9297aaacafb2b7b9b8bbb0a0a3b8b6b6b5b4b2aa9f988b837683878a8f9eaab4b4aba3a5b1b5b7b7b5afa49386787f916fa1719f7b808b95989fadb7b8b5b5b4b09f8b718f817391a8a8a59171908372819db4b7b8b5b4af9e86947483bccab6a59ca7bfc8ad6f828c89a6b3b7b6b3a18c806aa6d2ab826b7694706d88b9ca91688a8aa7b6b5a98a8087a7d28b727185d4c3c6746b76a8d4899c7d98b1b095886991ce796d7479ce9366a9b97378709ed0767386a2ab889580c1977aacc2bfbe5e7076c7bbc19e79b3a7848c94a2836895b376c7a37e95bc667c7cbe8f8bb8a97acf75748a98997cad906ac3736f6e89aea1a7807f7c8aaf6dbd8c9687946e65be7962c69470759a9868b78c7777b1ac6c99a96b7f8a9e78b76e647ac1a2a37d7fa07896a0abb97b7084ae798286756ab46d688db88d92988f948a9b9096b67d6383a86e79877767b07f6dbd8d7c7d7d956fa2757f6f9b9f5c9e956c798988699d946fb8727978879898967a716780a162b977898494726980a872aba58898ab5f686bb58b84a8947eb7676d879a8299729e9367879b95a5616971ab939a7f6dad838285989f98826975af84636469a98c689e966a6d6a9ca2687388a8a49c85897575b28d666266a4a595696e759ca06e97799cb3a5a0927963676da5a37963607762718fad906966788daab7a5a39f9077815a5778939ea195a2a4977b667c8193abb5b8a8a3a29d907c69885e676b6769647361837b8095abb7b8b8b6ada4a19e968577677b706f895d866a73859eafb7b9b9b9' },
+];
+
+interface ShapeTemplate {
+	key: string;
+	type: D6MapNodeType;
+	size: number;
+	gx: Float32Array;
+	gy: Float32Array;
+	mag: Float32Array;
+}
+
+interface GradientField {
+	gx: Float32Array;
+	gy: Float32Array;
+	mag: Float32Array;
+}
+
+function buildGradientField(gray: Float32Array, size: number): GradientField {
+	const gx = new Float32Array(size * size);
+	const gy = new Float32Array(size * size);
+	const mag = new Float32Array(size * size);
+	for (let y = 1; y < size - 1; y++) {
+		for (let x = 1; x < size - 1; x++) {
+			const i = y * size + x;
+			gx[i] = (gray[i - size + 1] + 2 * gray[i + 1] + gray[i + size + 1])
+				- (gray[i - size - 1] + 2 * gray[i - 1] + gray[i + size - 1]);
+			gy[i] = (gray[i + size - 1] + 2 * gray[i + size] + gray[i + size + 1])
+				- (gray[i - size - 1] + 2 * gray[i - size] + gray[i - size + 1]);
+			mag[i] = Math.sqrt(gx[i] * gx[i] + gy[i] * gy[i]);
+		}
+	}
+	return { gx, gy, mag };
+}
+
+function buildShapeTemplate(raw: D6RawIconTemplate): ShapeTemplate {
+	const size = raw.size;
+	const gray = new Float32Array(size * size);
+	for (let i = 0; i < gray.length; i++) {
+		gray[i] = parseInt(raw.data.slice(i * 2, i * 2 + 2), 16) || 0;
+	}
+	const field = buildGradientField(gray, size);
+	return { key: raw.key, type: raw.type, size, gx: field.gx, gy: field.gy, mag: field.mag };
+}
+
+const SHAPE_TEMPLATES: ShapeTemplate[] = RAW_SHAPE_TEMPLATES.map(buildShapeTemplate);
+
+function buildPatchGradient(ctx: D6ShapeFallbackContext, cx: number, cy: number, size: number): GradientField | null {
+	const half = size >> 1;
+	const ox = (cx - ctx.region.x0) - half;
+	const oy = (cy - ctx.region.y0) - half;
+	if (ox < 0 || oy < 0 || ox + size > ctx.w || oy + size > ctx.h) return null;
+	const gray = new Float32Array(size * size);
+	const rgba = ctx.rgba;
+	const iw = ctx.w;
+	let di = 0;
+	for (let y = 0; y < size; y++) {
+		let si = ((oy + y) * iw + ox) * 4;
+		for (let x = 0; x < size; x++) {
+			gray[di++] = 0.299 * rgba[si] + 0.587 * rgba[si + 1] + 0.114 * rgba[si + 2];
+			si += 4;
+		}
+	}
+	return buildGradientField(gray, size);
+}
+
+/**
+ * 梯度方向相关：只比较边缘方向，不比较颜色/明暗，因此图例图标（深色线条+浅色底）
+ * 和小地图图标（金色线条+深色底）可以互相比对。
+ */
+function orientationScore(
+	patch: GradientField,
+	tpl: ShapeTemplate,
+	dx: number,
+	dy: number,
+): { score: number; coverage: number } {
+	const size = tpl.size;
+	let num = 0;
+	let den1 = 0;
+	let den2 = 0;
+	let templateEdges = 0;
+	let matchedEdges = 0;
+	for (let y = 2; y < size - 2; y++) {
+		for (let x = 2; x < size - 2; x++) {
+			const tx = x + dx;
+			const ty = y + dy;
+			if (tx < 2 || ty < 2 || tx >= size - 2 || ty >= size - 2) continue;
+			const i = y * size + x;
+			const j = ty * size + tx;
+			const mb = tpl.mag[j];
+			if (mb < 20) continue;
+			templateEdges++;
+			const ma = patch.mag[i];
+			if (ma < 20) continue;
+			matchedEdges++;
+			const dot = patch.gx[i] * tpl.gx[j] + patch.gy[i] * tpl.gy[j];
+			const cross = patch.gx[i] * tpl.gy[j] - patch.gy[i] * tpl.gx[j];
+			// cos(2Δθ) = (dot² - cross²) / (|a|²|b|²)，对梯度正负不敏感
+			const c2 = (dot * dot - cross * cross) / (ma * ma * mb * mb);
+			num += ma * mb * c2;
+			den1 += ma * ma;
+			den2 += mb * mb;
+		}
+	}
+	const denom = Math.sqrt(den1 * den2);
+	return {
+		score: denom > 1e-9 ? num / denom : -2,
+		coverage: templateEdges > 0 ? matchedEdges / templateEdges : 0,
+	};
+}
+
+/**
+ * NCC 未命中时，用图例形状模板补判宁息/绽放。
+ * 分数、模板边缘覆盖率、两者分差任一不满足都返回 null，保持 unknown。
+ */
+function classifyUnknownShape(
+	ctx: D6ShapeFallbackContext,
+	cx: number,
+	cy: number,
+): D6ShapeFallbackResult | null {
+	const size = SHAPE_TEMPLATES[0].size;
+	const patch = buildPatchGradient(ctx, cx, cy, size);
+	if (!patch) return null;
+	let best: { type: D6MapNodeType; score: number; coverage: number; template: string } | null = null;
+	let secondScore = -2;
+	for (let i = 0; i < SHAPE_TEMPLATES.length; i++) {
+		const tpl = SHAPE_TEMPLATES[i];
+		let score = -2;
+		let coverage = 0;
+		for (let dy = -3; dy <= 3; dy++) {
+			for (let dx = -3; dx <= 3; dx++) {
+				const result = orientationScore(patch, tpl, dx, dy);
+				if (result.score > score) {
+					score = result.score;
+					coverage = result.coverage;
+				}
+			}
+		}
+		if (!best || score > best.score) {
+			if (best) secondScore = best.score;
+			best = { type: tpl.type, score, coverage, template: tpl.key };
+		} else if (score > secondScore) {
+			secondScore = score;
+		}
+	}
+	if (
+		best
+		&& best.coverage >= SHAPE_MIN_COVERAGE
+		&& best.score >= SHAPE_MIN_SCORE
+		&& best.score - secondScore >= SHAPE_MIN_MARGIN
+	) {
+		return { type: best.type, score: best.score, template: best.template };
+	}
+	return null;
+}
+
+function withD6JueOptions(options?: D6JueMinimapOptions | D6MinimapRegion): D6MinimapOptions {
+	if (options && (options as D6MinimapRegion).x0 !== undefined) {
+		return {
+			region: options as D6MinimapRegion,
+			brightMeanDefault: D6JUE_BRIGHT_MEAN_DEFAULT,
+			brightMeanMin: D6JUE_BRIGHT_MEAN_MIN,
+			brightMeanMax: D6JUE_BRIGHT_MEAN_MAX,
+			extraTemplates: D6JUE_EXTRA_TEMPLATES,
+			shapeFallback: classifyUnknownShape,
+		};
+	}
+	const opt = (options || {}) as D6JueMinimapOptions;
+	return {
+		region: opt.region || D6_MINIMAP_DEV_REGION,
+		brightMeanDefault: opt.brightMeanDefault !== undefined ? opt.brightMeanDefault : D6JUE_BRIGHT_MEAN_DEFAULT,
+		brightMeanMin: opt.brightMeanMin !== undefined ? opt.brightMeanMin : D6JUE_BRIGHT_MEAN_MIN,
+		brightMeanMax: opt.brightMeanMax !== undefined ? opt.brightMeanMax : D6JUE_BRIGHT_MEAN_MAX,
+		excludeKeys: opt.excludeKeys,
+		minRefineScore: opt.minRefineScore,
+		goldMinLum: opt.goldMinLum,
+		maxCandidateX: opt.maxCandidateX,
+		extraTemplates: opt.extraTemplates
+			? D6JUE_EXTRA_TEMPLATES.concat(opt.extraTemplates)
+			: D6JUE_EXTRA_TEMPLATES,
+		shapeFallback: opt.shapeFallback !== undefined
+			? opt.shapeFallback
+			: (opt.disableShapeFallback ? undefined : classifyUnknownShape),
+	};
+}
+
+/**
+ * 识别孔雀国小地图并返回当前可进入的下一层节点。
+ * 复用 @/common/d6Tools，并默认启用孔雀国模板（宁息/绽放）与图例形状补判。
+ */
+export function analyzeD6Map(
+	image: D6MapImageData,
+	options?: D6JueMinimapOptions | D6MinimapRegion,
+): D6MapState | null {
+	return analyzeCommonD6Map(image, withD6JueOptions(options));
+}
+
+/**
+ * 在指定网格中心匹配图标，默认附带孔雀国独有模板。
+ */
+export function readD6MapIcons(
+	image: D6MapImageData,
+	region: D6MinimapRegion,
+	points: D6MapPin[],
+	options?: { extraTemplates?: readonly D6RawIconTemplate[]; excludeKeys?: string[] },
+): { type: D6MapNodeType; score: number }[] {
+	return readCommonD6MapIcons(image, region, points, {
+		extraTemplates: options && options.extraTemplates
+			? D6JUE_EXTRA_TEMPLATES.concat(options.extraTemplates)
+			: D6JUE_EXTRA_TEMPLATES,
+		excludeKeys: options && options.excludeKeys,
+	});
+}
+
+/**
+ * 预热孔雀国小地图识别。
+ */
+export function warmUpD6Map(options?: D6JueMinimapOptions | D6MinimapRegion): void {
+	warmUpCommonD6Map(withD6JueOptions(options));
+}
+
+// ===================== 二、主场景横幅锚点（原 d6jueBanner） =====================
+/**
+ * 主场景岛屿横幅锚点。
+ *
+ * 只使用画面特征，不做 OCR：
+ *   - 岛屿名字是竖排白字，带深色描边/半透明深色底；
+ *   - 名字上方可能有金色/红色徽章，本模块不依赖徽章；
+ *   - 取“最下面一段白色文字”的中心作为点击锚点，避开上方徽章和鬼角。
+ *
+ * 传入的 image 已经是目标选择位扩区后的截图，slotCenter 是选择位中心在
+ * 该图中的局部坐标（开发分辨率 1280x720 下）。
+ */
+export interface D6BannerAnchor {
+	/** 点击锚点（局部坐标） */
+	x: number;
+	y: number;
+	/** 文字段宽高 */
+	w: number;
+	h: number;
+	/** 匹配打分，仅用于日志 */
+	score: number;
+}
+
+/** 把屏幕分辨率截图缩到接近 1280x720，复用离线调好的阈值。 */
+export function downsampleD6BannerImage(image: ImageDataLike, factor: number): ImageDataLike {
+	if (!(factor > 1.001)) return image;
+	const srcW = image.width;
+	const srcH = image.height;
+	const src = image.data;
+	const w = Math.max(1, Math.floor(srcW / factor));
+	const h = Math.max(1, Math.floor(srcH / factor));
+	const data = new Uint8ClampedArray(w * h * 4);
+	// 预计算 x 方向映射，避免内层循环重复调用 Math.floor/min/max
+	const sx0Map = new Int32Array(w);
+	const sx1Map = new Int32Array(w);
+	for (let x = 0; x < w; x++) {
+		const s0 = Math.floor(x * factor);
+		let s1 = Math.floor((x + 1) * factor);
+		if (s1 <= s0) s1 = s0 + 1;
+		if (s1 > srcW) s1 = srcW;
+		sx0Map[x] = s0;
+		sx1Map[x] = s1;
+	}
+	for (let y = 0; y < h; y++) {
+		const sy0 = Math.floor(y * factor);
+		let sy1 = Math.floor((y + 1) * factor);
+		if (sy1 <= sy0) sy1 = sy0 + 1;
+		if (sy1 > srcH) sy1 = srcH;
+		const dstRow = y * w;
+		for (let x = 0; x < w; x++) {
+			const sx0 = sx0Map[x];
+			const sx1 = sx1Map[x];
+			let r = 0;
+			let g = 0;
+			let b = 0;
+			let a = 0;
+			let n = 0;
+			for (let sy = sy0; sy < sy1; sy++) {
+				let k = (sy * srcW + sx0) * 4;
+				for (let sx = sx0; sx < sx1; sx++) {
+					r += src[k];
+					g += src[k + 1];
+					b += src[k + 2];
+					a += src[k + 3];
+					k += 4;
+					n++;
+				}
+			}
+			const d = (dstRow + x) * 4;
+			if (n > 0) {
+				const inv = 1 / n;
+				data[d] = r * inv;
+				data[d + 1] = g * inv;
+				data[d + 2] = b * inv;
+				data[d + 3] = a * inv;
+			}
+		}
+	}
+	return { width: w, height: h, data };
+}
+
+export function detectD6BannerAnchor(image: ImageDataLike, slotCenter: [number, number]): D6BannerAnchor | null {
+	const W = image.width;
+	const H = image.height;
+	if (W < 20 || H < 20) return null;
+
+	const data = image.data;
+	const total = W * H;
+	const iw = W + 1;
+	// 单遍融合：计算白字稀疏表 + 深色像素积分图（省掉 dark 数组、第二遍全图遍历与 11 万次 Math.max/min）
+	const integral = new Int32Array(iw * (H + 1));
+	const brightX = new Int16Array(total);
+	const brightY = new Int16Array(total);
+	let brightCount = 0;
+	let k = 0;
+	for (let y = 0; y < H; y++) {
+		let rowSum = 0;
+		const prevIntRow = y * iw;
+		const curIntRow = prevIntRow + iw;
+		for (let x = 0; x < W; x++) {
+			const r = data[k];
+			const g = data[k + 1];
+			const b = data[k + 2];
+			k += 4;
+			const l1000 = 299 * r + 587 * g + 114 * b;
+			if (l1000 <= 118000) {
+				rowSum++;
+			} else if (l1000 >= 175000) {
+				let max = r;
+				let min = r;
+				if (g > max) max = g;
+				else if (g < min) min = g;
+				if (b > max) max = b;
+				else if (b < min) min = b;
+				// 白字要求足够亮且接近中性白；雪地偏蓝，饱和度稍高
+				if (max - min <= 48) {
+					brightX[brightCount] = x;
+					brightY[brightCount] = y;
+					brightCount++;
+				}
+			}
+			integral[curIntRow + x + 1] = integral[prevIntRow + x + 1] + rowSum;
+		}
+	}
+	if (brightCount < 14) return null;
+
+	// 只遍历稀疏白字像素，内联 7x7 深色描边积分图查询，同时收集 mask 稀疏坐标
+	const mask = new Uint8Array(total);
+	const maskX = new Int16Array(brightCount);
+	const maskY = new Int16Array(brightCount);
+	let maskCount = 0;
+	for (let i = 0; i < brightCount; i++) {
+		const x = brightX[i];
+		const y = brightY[i];
+		const ax = x > 3 ? x - 3 : 0;
+		const ay = y > 3 ? y - 3 : 0;
+		const bx1 = x + 4 < W ? x + 4 : W;
+		const by1 = y + 4 < H ? y + 4 : H;
+		const ayRow = ay * iw;
+		const byRow = by1 * iw;
+		const dc = integral[byRow + bx1] - integral[ayRow + bx1] - integral[byRow + ax] + integral[ayRow + ax];
+		if (dc >= 3) {
+			mask[y * W + x] = 1;
+			maskX[maskCount] = x;
+			maskY[maskCount] = y;
+			maskCount++;
+		}
+	}
+	if (maskCount < 14) return null;
+
+	// 8 邻域连通域：只遍历稀疏 mask 点；用 mask[idx]=2 原地标记已访问，省掉 vis 全图数组并大幅缩减队列内存
+	const qx = new Int16Array(maskCount);
+	const qy = new Int16Array(maskCount);
+	const comps: Array<{ minx: number; maxx: number; miny: number; maxy: number; w: number; h: number; area: number }> = [];
+	const maxXBound = W - 1;
+	const maxYBound = H - 1;
+	for (let m = 0; m < maskCount; m++) {
+		const sx = maskX[m];
+		const sy = maskY[m];
+		const sIdx = sy * W + sx;
+		if (mask[sIdx] !== 1) continue;
+		let head = 0;
+		let tail = 0;
+		qx[tail] = sx;
+		qy[tail] = sy;
+		tail++;
+		mask[sIdx] = 2;
+		let minx = sx;
+		let maxx = sx;
+		let miny = sy;
+		let maxy = sy;
+		let area = 0;
+		while (head < tail) {
+			const cx = qx[head];
+			const cy = qy[head];
+			head++;
+			area++;
+			if (cx < minx) minx = cx;
+			if (cx > maxx) maxx = cx;
+			if (cy < miny) miny = cy;
+			if (cy > maxy) maxy = cy;
+			const y0 = cy > 0 ? cy - 1 : 0;
+			const y1 = cy < maxYBound ? cy + 1 : maxYBound;
+			const x0 = cx > 0 ? cx - 1 : 0;
+			const x1 = cx < maxXBound ? cx + 1 : maxXBound;
+			for (let ny = y0; ny <= y1; ny++) {
+				const nrow = ny * W;
+				for (let nx = x0; nx <= x1; nx++) {
+					const ni = nrow + nx;
+					if (mask[ni] === 1) {
+						mask[ni] = 2;
+						qx[tail] = nx;
+						qy[tail] = ny;
+						tail++;
+					}
+				}
+			}
+		}
+		const w = maxx - minx + 1;
+		const h = maxy - miny + 1;
+		if (area < 10 || w > 55 || h > 110) continue;
+		comps.push({ minx, maxx, miny, maxy, w, h, area });
+	}
+	if (!comps.length) return null;
+
+	// 同一字符的笔画、以及上下相邻字符合并成竖排文字块
+	const blocks = comps.map(c => ({ ...c }));
+	let merged = true;
+	while (merged) {
+		merged = false;
+		outer:
+		for (let i = 0; i < blocks.length; i++) {
+			for (let j = i + 1; j < blocks.length; j++) {
+				const a = blocks[i];
+				const b = blocks[j];
+				const acx = (a.minx + a.maxx) / 2;
+				const bcx = (b.minx + b.maxx) / 2;
+				const overlap = Math.min(a.maxx, b.maxx) - Math.max(a.minx, b.minx) + 1;
+				const minW = Math.min(a.w, b.w);
+				const gapY = Math.max(0, Math.max(a.miny, b.miny) - Math.min(a.maxy, b.maxy) - 1);
+				const widthRatio = Math.max(a.w, b.w) / Math.max(1, minW);
+				const aligned = overlap >= minW * 0.3 || Math.abs(acx - bcx) <= 12;
+				if (!aligned || gapY > 20 || widthRatio > 2.6) continue;
+				const n = {
+					minx: Math.min(a.minx, b.minx),
+					maxx: Math.max(a.maxx, b.maxx),
+					miny: Math.min(a.miny, b.miny),
+					maxy: Math.max(a.maxy, b.maxy),
+					area: a.area + b.area,
+					w: 0,
+					h: 0,
+				};
+				n.w = n.maxx - n.minx + 1;
+				n.h = n.maxy - n.miny + 1;
+				blocks.splice(j, 1);
+				blocks[i] = n;
+				merged = true;
+				break outer;
+			}
+		}
+	}
+
+	// 过滤：竖排、窄、够高；过矮的可能是单个字/徽章
+	const candidates: Array<{
+		minx: number; maxx: number; miny: number; maxy: number; w: number; h: number; area: number;
+		cx: number; cy: number; aspect: number; fill: number; dist: number; score: number;
+	}> = [];
+	for (const b of blocks) {
+		if (b.w < 8 || b.w > 60 || b.h < 28 || b.h > 220) continue;
+		const aspect = b.h / b.w;
+		if (aspect < 1.15) continue;
+		const fill = b.area / (b.w * b.h);
+		if (fill < 0.12) continue;
+		const cx = (b.minx + b.maxx) / 2;
+		const cy = (b.miny + b.maxy) / 2;
+		const ddx = cx - slotCenter[0];
+		const ddy = cy - slotCenter[1];
+		const dist = Math.sqrt(ddx * ddx + ddy * ddy);
+		const score = b.area * Math.min(2.5, aspect) * (0.6 + fill);
+		candidates.push({ ...b, cx, cy, aspect, fill, dist, score });
+	}
+	if (!candidates.length) return null;
+
+	// 横幅一般在选择位附近；用距离做轻微惩罚，避免命中远处的 UI 文字
+	candidates.sort((a, b) => {
+		const sa = a.score / (1 + a.dist / 55);
+		const sb = b.score / (1 + b.dist / 55);
+		return sb - sa;
+	});
+	const best = candidates[0];
+
+	// 在合并块内找“最下面的一段白色文字行”，避开上方徽章/鬼角。
+	const rows: Array<{ y: number; count: number; minx: number; maxx: number }> = [];
+	for (let y = best.miny; y <= best.maxy; y++) {
+		let count = 0;
+		let minx = W;
+		let maxx = -1;
+		for (let x = best.minx; x <= best.maxx; x++) {
+			if (!mask[y * W + x]) continue;
+			count++;
+			if (x < minx) minx = x;
+			if (x > maxx) maxx = x;
+		}
+		rows.push({ y, count, minx, maxx });
+	}
+	const runs: Array<{ miny: number; maxy: number; minx: number; maxx: number; white: number }> = [];
+	let run: { miny: number; maxy: number; minx: number; maxx: number; white: number } | null = null;
+	for (const row of rows) {
+		const good = row.count >= 2 && row.maxx - row.minx + 1 >= 6;
+		if (!good) {
+			if (run) {
+				runs.push(run);
+				run = null;
+			}
+			continue;
+		}
+		if (!run) {
+			run = { miny: row.y, maxy: row.y, minx: row.minx, maxx: row.maxx, white: row.count };
+		} else {
+			run.maxy = row.y;
+			run.minx = Math.min(run.minx, row.minx);
+			run.maxx = Math.max(run.maxx, row.maxx);
+			run.white += row.count;
+		}
+	}
+	if (run) runs.push(run);
+
+	const textRuns = runs.filter(r => {
+		const rw = r.maxx - r.minx + 1;
+		const rh = r.maxy - r.miny + 1;
+		return rh >= 14 && rw >= 8 && r.white >= 14;
+	});
+	if (!textRuns.length) return null;
+
+	// 取最下面的一段（名字最后一个字）；若最后一段太矮，向上合并一段
+	textRuns.sort((a, b) => b.maxy - a.maxy);
+	let text = textRuns[0];
+	for (let i = 1; i < textRuns.length; i++) {
+		const r = textRuns[i];
+		const gap = text.miny - r.maxy - 1;
+		if (gap <= 4 && text.maxy - r.miny + 1 <= 110) {
+			text = {
+				minx: Math.min(text.minx, r.minx),
+				maxx: Math.max(text.maxx, r.maxx),
+				miny: r.miny,
+				maxy: text.maxy,
+				white: text.white + r.white,
+			};
+		}
+	}
+	const textW = text.maxx - text.minx + 1;
+	const textH = text.maxy - text.miny + 1;
+	return {
+		x: (text.minx + text.maxx) / 2,
+		y: (text.miny + text.maxy) / 2,
+		w: textW,
+		h: textH,
+		score: best.score,
+	};
+}
+
+// ===================== 三、回合数字模板识别（原 d6jueStepDigits / d6jueStepCounter） =====================
+// 自动提取自 1280x720 实机截图：右上角「X回合后迎战迦摩天」的橙色数字。
+// 模板尺寸 12x16，每行 12 bit；运行时用同尺寸二值化字形做汉明距离匹配。
+export const D6_STEP_DIGIT_W = 12;
+export const D6_STEP_DIGIT_H = 16;
+export const D6_STEP_DIGIT_TEMPLATES: { [digit: string]: number[][] } = {
+	'0': [
+		[504, 504, 776, 1542, 1542, 1542, 1542, 1542, 1542, 1542, 1542, 1542, 1550, 526, 984, 224],
+		[504, 504, 776, 1540, 1540, 1540, 1540, 1543, 1543, 1540, 1540, 1540, 1548, 780, 920, 224],
+	],
+	'1': [
+		[192, 192, 240, 176, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128],
+		[192, 192, 240, 176, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128],
+	],
+	'2': [
+		[508, 508, 903, 899, 896, 896, 896, 896, 448, 448, 96, 56, 28, 28, 1023, 2047],
+	],
+	'3': [
+		[32, 32, 248, 142, 390, 192, 112, 240, 400, 400, 256, 768, 384, 390, 254, 56],
+		// 1280x720 实机「13回合后迎战迦摩天」：背景橙光更亮时 3 的笔画更粗，
+		// 只靠上一条模板会和 5 混淆（5 diff=40，3 diff=49）。
+		[504, 504, 780, 772, 384, 240, 240, 496, 768, 512, 1536, 1536, 512, 775, 508, 120],
+	],
+	'4': [
+		[384, 384, 384, 480, 496, 496, 400, 408, 398, 398, 910, 1022, 384, 384, 384, 384],
+		[384, 384, 384, 480, 496, 496, 400, 408, 398, 398, 1006, 1022, 392, 392, 384, 384],
+	],
+	'5': [
+		[256, 256, 1016, 24, 24, 24, 248, 1016, 768, 768, 512, 512, 768, 910, 504, 112],
+		[256, 256, 508, 28, 28, 28, 252, 508, 768, 768, 768, 768, 768, 908, 508, 48],
+	],
+	'6': [
+		[480, 480, 240, 24, 14, 14, 14, 510, 782, 1550, 1542, 1542, 1542, 526, 1016, 32],
+		[480, 480, 240, 24, 14, 14, 14, 510, 782, 1550, 1542, 1542, 1542, 526, 1016, 32],
+	],
+	'7': [
+		[1008, 1008, 894, 768, 768, 768, 384, 384, 128, 128, 224, 224, 112, 112, 112, 16],
+	],
+	'8': [
+		[508, 508, 903, 515, 903, 903, 476, 504, 988, 988, 903, 1539, 1539, 1539, 519, 924],
+		[508, 508, 903, 899, 903, 903, 476, 508, 1020, 1020, 903, 1539, 1539, 1539, 903, 988],
+	],
+	'9': [
+		[508, 508, 903, 1539, 1539, 1539, 1539, 1927, 1980, 1980, 896, 896, 448, 448, 480, 124],
+		[508, 508, 903, 515, 1539, 1539, 1539, 1927, 1980, 1980, 896, 896, 448, 448, 480, 124],
+	],
+};
+
+/**
+ * 识别主地图右上角「X回合后迎战迦摩天」里的橙色数字 X。
+ *
+ * 只做 0~9 的数字模板匹配，不走 OCR：
+ *   1. 橙色阈值取数字笔画；
+ *   2. 连通域 + 合并同一数字被阈值拆开的笔画；
+ *   3. 每个数字归一化到 12x16 二值模板，和 0~9 模板做汉明距离；
+ *   4. 返回 0~20 的 X，失败返回 null。
+ *
+ * 传入 image 是右上角数字区域的小截图。
+ */
+export interface D6StepCounterResult {
+	value: number;
+	digits: string;
+	confidence: number;
+}
+
+interface Component {
+	minx: number;
+	maxx: number;
+	miny: number;
+	maxy: number;
+	area: number;
+}
+
+const TEMPLATE_PIXELS = D6_STEP_DIGIT_W * D6_STEP_DIGIT_H;
+const MAX_DIGIT_DIFF = 56;
+
+function buildOrangeMask(image: ImageDataLike): Uint8Array {
+	const W = image.width;
+	const H = image.height;
+	const mask = new Uint8Array(W * H);
+	for (let y = 0; y < H; y++) {
+		for (let x = 0; x < W; x++) {
+			const i = (y * W + x) * 4;
+			const r = image.data[i];
+			const g = image.data[i + 1];
+			const b = image.data[i + 2];
+			// 回合数字是偏橙的金色；白字和蓝色背景都会被排除
+			if (r > 140 && g > 105 && b < 135 && r - b > 30 && g - b > 20) {
+				mask[y * W + x] = 1;
+			}
+		}
+	}
+	return mask;
+}
+
+function findComponents(mask: Uint8Array, W: number, H: number): Component[] {
+	const vis = new Uint8Array(W * H);
+	const qx = new Int32Array(W * H);
+	const qy = new Int32Array(W * H);
+	const out: Component[] = [];
+	for (let y = 0; y < H; y++) {
+		for (let x = 0; x < W; x++) {
+			const idx = y * W + x;
+			if (!mask[idx] || vis[idx]) continue;
+			let head = 0;
+			let tail = 0;
+			qx[tail] = x;
+			qy[tail] = y;
+			tail++;
+			vis[idx] = 1;
+			let minx = x;
+			let maxx = x;
+			let miny = y;
+			let maxy = y;
+			let area = 0;
+			while (head < tail) {
+				const cx = qx[head];
+				const cy = qy[head];
+				head++;
+				area++;
+				if (cx < minx) minx = cx;
+				if (cx > maxx) maxx = cx;
+				if (cy < miny) miny = cy;
+				if (cy > maxy) maxy = cy;
+				const neighbors = [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]];
+				for (const [nx, ny] of neighbors) {
+					if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+					const ni = ny * W + nx;
+					if (!mask[ni] || vis[ni]) continue;
+					vis[ni] = 1;
+					qx[tail] = nx;
+					qy[tail] = ny;
+					tail++;
+				}
+			}
+			out.push({ minx, maxx, miny, maxy, area });
+		}
+	}
+	return out;
+}
+
+function mergeComponents(components: Component[], W: number, H: number): Component[] {
+	const minArea = 6;
+	const arr = components
+		.filter(c => {
+			const w = c.maxx - c.minx + 1;
+			const h = c.maxy - c.miny + 1;
+			return c.area >= minArea && w >= 2 && h >= 4 && h <= Math.max(18, H * 0.75);
+		})
+		.map(c => ({ ...c }));
+	let changed = true;
+	while (changed) {
+		changed = false;
+		outer:
+		for (let i = 0; i < arr.length; i++) {
+			for (let j = i + 1; j < arr.length; j++) {
+				const a = arr[i];
+				const b = arr[j];
+				const overlapX = Math.min(a.maxx, b.maxx) - Math.max(a.minx, b.minx) + 1;
+				const gapX = Math.max(0, Math.max(a.minx, b.minx) - Math.min(a.maxx, b.maxx) - 1);
+				const overlapY = Math.min(a.maxy, b.maxy) - Math.max(a.miny, b.miny) + 1;
+				if ((overlapX > 0 || gapX <= 2) && overlapY > 0) {
+					arr[i] = {
+						minx: Math.min(a.minx, b.minx),
+						maxx: Math.max(a.maxx, b.maxx),
+						miny: Math.min(a.miny, b.miny),
+						maxy: Math.max(a.maxy, b.maxy),
+						area: a.area + b.area,
+					};
+					arr.splice(j, 1);
+					changed = true;
+					break outer;
+				}
+			}
+		}
+	}
+	return arr.sort((a, b) => a.minx - b.minx);
+}
+
+function normalizeGlyph(mask: Uint8Array, W: number, b: Component): Uint8Array {
+	const w = b.maxx - b.minx + 1;
+	const h = b.maxy - b.miny + 1;
+	const out = new Uint8Array(TEMPLATE_PIXELS);
+	const scale = Math.min(D6_STEP_DIGIT_W / w, D6_STEP_DIGIT_H / h);
+	const nw = Math.max(1, Math.round(w * scale));
+	const nh = Math.max(1, Math.round(h * scale));
+	const ox = Math.floor((D6_STEP_DIGIT_W - nw) / 2);
+	const oy = Math.floor((D6_STEP_DIGIT_H - nh) / 2);
+	for (let y = 0; y < nh; y++) {
+		for (let x = 0; x < nw; x++) {
+			const sx = b.minx + Math.floor(x * w / nw);
+			const sy = b.miny + Math.floor(y * h / nh);
+			if (mask[sy * W + sx]) out[(oy + y) * D6_STEP_DIGIT_W + (ox + x)] = 1;
+		}
+	}
+	return out;
+}
+
+function templateDiff(glyph: Uint8Array, template: number[]): number {
+	let diff = 0;
+	for (let y = 0; y < D6_STEP_DIGIT_H; y++) {
+		let row = 0;
+		for (let x = 0; x < D6_STEP_DIGIT_W; x++) {
+			if (glyph[y * D6_STEP_DIGIT_W + x]) row |= 1 << x;
+		}
+		let v = row ^ (template[y] || 0);
+		while (v) {
+			diff += v & 1;
+			v >>>= 1;
+		}
+	}
+	return diff;
+}
+
+function recognizeDigit(glyph: Uint8Array): { digit: string; diff: number } | null {
+	let best: { digit: string; diff: number } | null = null;
+	for (const digit of Object.keys(D6_STEP_DIGIT_TEMPLATES)) {
+		for (const template of D6_STEP_DIGIT_TEMPLATES[digit]) {
+			const diff = templateDiff(glyph, template);
+			if (!best || diff < best.diff) best = { digit, diff };
+		}
+	}
+	if (!best || best.diff > MAX_DIGIT_DIFF) return null;
+	return best;
+}
+
+export function recognizeD6StepCounter(image: ImageDataLike): D6StepCounterResult | null {
+	if (!image || image.width < 8 || image.height < 8) return null;
+	const mask = buildOrangeMask(image);
+	const comps = mergeComponents(findComponents(mask, image.width, image.height), image.width, image.height);
+	// 回合数只有 1~2 位；多出来的通常是背景橙色装饰，直接放弃本次读数。
+	if (comps.length < 1 || comps.length > 2) return null;
+
+	const glyphs = comps.map(c => normalizeGlyph(mask, image.width, c));
+	const digits = glyphs.map(g => recognizeDigit(g));
+	if (digits.some(d => !d)) return null;
+
+	let text = '';
+	let totalDiff = 0;
+	for (const d of digits) {
+		if (!d) return null;
+		text += d.digit;
+		totalDiff += d.diff;
+	}
+	const value = parseInt(text, 10);
+	if (isNaN(value) || value < 0 || value > 20) return null;
+	return {
+		value,
+		digits: text,
+		confidence: 1 - totalDiff / (TEMPLATE_PIXELS * glyphs.length),
+	};
+}
+
+// ===================== 四、步数状态机（原 d6jueStepTracker） =====================
+/**
+ * 六道觉步数状态机（纯逻辑，不依赖 Auto.js / 截图 / OCR）。
+ *
+ * 设计目标：
+ * 1. 步数推进以“地图行推进”为主：点击岛屿 -> 观测到岛屿界面（或计数器下降）
+ *    -> 下一次稳定、完整解析的小地图 -> 剩余步数 -1。
+ * 2. 单次地图签名变化不能直接算一步：转场帧、气泡/动画抖动、连续两行结构
+ *    完全相同都会误判。因此只有“岛屿证据 + 稳定新行”才计数。
+ * 3. 回合数字模板读数只做校验/恢复：
+ *    - 开局/中途接手时用来初始化；
+ *    - 比当前步数低且连续两次一致时接受（补漏读）；大跳变/疑似丢前导 1 时要求三次；
+ *    - 比当前步数高时忽略（旧值/误读），绝不把步数往回加。
+ * 4. 岛屿 key 用独立自增序号，不用 stepLeft 反推；点击失败重试沿用同一序号。
+ * 5. 绽放固定在第 5/10/15/20 步：可达行出现绽放但步号不是倍数时，优先记录；
+ *    只允许“少算”方向的安全纠偏。
+ *
+ * 修改本模块后必须运行：npm run test:d6jue-step
+ */
+
+export type D6StepPhase = 'map' | 'pending';
+
+export interface D6StepTrackerOptions {
+	/** 总步数，孔雀国为 20 */
+	totalSteps: number;
+	/** 同一行地图结构至少保持多久才视为稳定 */
+	settleMs: number;
+	/** 点击后同一行/同一画面保持多久才允许重试（未离图） */
+	retryMinMs: number;
+	/** 点击后地图画面哈希变化时，延长到多久才允许重试 */
+	retryHashChangedMs: number;
+	/** 没有岛屿证据、但地图行已变化且稳定多久后，允许弱确认 */
+	weakRowMs: number;
+	/** 计数器最低置信度 */
+	counterMinConfidence: number;
+	/** 绽放固定间隔（5 步） */
+	bloomEvery: number;
+	/** 绽放纠偏允许的最大步号差 */
+	bloomFixMaxGap: number;
+	/** 两次相同计数器读数允许的最大间隔 */
+	counterConfirmGapMs: number;
+}
+
+export interface D6StepMapObservation {
+	time: number;
+	/** 地图行量化指纹（类型 + 量化坐标 + 定位针） */
 	rowKey: string;
-	result: D6StepCounterResult | null;
-	attempts: number;
-	firstTime: number;
-	lastTime: number;
-	exhausted: boolean;
-	missLogged: boolean;
-	rejectLogged: boolean;
-	waitLogged: boolean;
-	matchLogged: boolean;
-	pendingTimeoutLogged: boolean;
-} | null = null;
+	/** 是否完整解析：1~4 个已知节点，无 unknown */
+	valid: boolean;
+	/** 小地图画面哈希，用于识别转场动画 */
+	mapHash?: string;
+	/** 当前可达行是否包含绽放 */
+	bloom?: boolean;
+}
+
+export interface D6StepUpdate {
+	left: number;
+	consumed: number;
+	islandSeq: number;
+	stepNo: number;
+	phase: D6StepPhase;
+	pending: boolean;
+	committed: boolean;
+	stable: boolean;
+	/** 当前阶段可用的稳定信号：归图阶段看归图后的稳定时间，其余看行稳定时间 */
+	settled: boolean;
+	/** 距离稳定还差多少毫秒（0 表示已稳定）；供运行时精确 sleep，避免多次轮询 */
+	waitMs: number;
+	confirmed: boolean;
+	retry: boolean;
+	reason: string;
+	evidence: string;
+	elapsed: number;
+	alerts: string[];
+	leftBefore: number;
+}
+
+export interface D6StepCounterUpdate {
+	accepted: boolean;
+	committed: boolean;
+	confirmed: boolean;
+	left: number;
+	consumed: number;
+	islandSeq: number;
+	stepNo: number;
+	leftBefore: number;
+	leftAfter: number;
+	reason: string;
+	alerts: string[];
+}
+
+const DEFAULT_OPTIONS: D6StepTrackerOptions = {
+	totalSteps: 20,
+	settleMs: 1000,
+	retryMinMs: 4000,
+	retryHashChangedMs: 8000,
+	weakRowMs: 3500,
+	counterMinConfidence: 0.55,
+	bloomEvery: 5,
+	bloomFixMaxGap: 2,
+	counterConfirmGapMs: 2000,
+};
+
+function clamp(value: number, min: number, max: number): number {
+	if (value < min) return min;
+	if (value > max) return max;
+	return value;
+}
+
+export class D6StepTracker {
+	private opts: D6StepTrackerOptions;
+
+	private leftValue: number;
+	private consumedValue: number;
+	private seqValue: number;
+	private initializedValue: boolean;
+
+	private phaseValue: D6StepPhase;
+	private pendingRowKey: string;
+	private pendingHash: string;
+	private pendingTime: number;
+	private pendingLeft: number;
+	private committedValue: boolean;
+	private evidenceValue: string;
+	/** 已离图后第一次看到地图的时间/行：归图也要重新稳定，避免在回图动画/输入锁里点击 */
+	private returnRowKey: string;
+	private returnSince: number;
+
+	private seenRowKey: string;
+	private seenSince: number;
+	private seenValid: boolean;
+	/** 当前稳定地图行是否包含绽放，用于防止计数器把绽放步纠偏回去 */
+	private currentBloomValue: boolean;
+
+	private counterCandidateValue: number;
+	private counterCandidateTime: number;
+	private counterCandidateCount: number;
+
+	/** 计数器持续偏高（计算值偏小）的候选：必须跨不同地图行连续成立才纠正 */
+	private higherRowKey: string;
+	private higherDelta: number;
+	private higherRowCount: number;
+	/** 最近一次 weak_row 确认前的快照；计数器证明没推进时用于回滚 */
+	private weakSnapshot: { left: number; consumed: number; seq: number } | null;
+
+	constructor(options?: Partial<D6StepTrackerOptions>) {
+		this.opts = {
+			totalSteps: options && options.totalSteps !== undefined ? options.totalSteps : DEFAULT_OPTIONS.totalSteps,
+			settleMs: options && options.settleMs !== undefined ? options.settleMs : DEFAULT_OPTIONS.settleMs,
+			retryMinMs: options && options.retryMinMs !== undefined ? options.retryMinMs : DEFAULT_OPTIONS.retryMinMs,
+			retryHashChangedMs: options && options.retryHashChangedMs !== undefined
+				? options.retryHashChangedMs
+				: DEFAULT_OPTIONS.retryHashChangedMs,
+			weakRowMs: options && options.weakRowMs !== undefined ? options.weakRowMs : DEFAULT_OPTIONS.weakRowMs,
+			counterMinConfidence: options && options.counterMinConfidence !== undefined
+				? options.counterMinConfidence
+				: DEFAULT_OPTIONS.counterMinConfidence,
+			bloomEvery: options && options.bloomEvery !== undefined ? options.bloomEvery : DEFAULT_OPTIONS.bloomEvery,
+			bloomFixMaxGap: options && options.bloomFixMaxGap !== undefined
+				? options.bloomFixMaxGap
+				: DEFAULT_OPTIONS.bloomFixMaxGap,
+			counterConfirmGapMs: options && options.counterConfirmGapMs !== undefined
+				? options.counterConfirmGapMs
+				: DEFAULT_OPTIONS.counterConfirmGapMs,
+		};
+		this.leftValue = this.opts.totalSteps;
+		this.consumedValue = 0;
+		this.seqValue = 0;
+		this.initializedValue = true;
+		this.phaseValue = 'map';
+		this.clearPending();
+		this.seenRowKey = '';
+		this.seenSince = 0;
+		this.seenValid = false;
+		this.currentBloomValue = false;
+		this.returnRowKey = '';
+		this.returnSince = 0;
+		this.clearCounterCandidate();
+		this.higherRowKey = '';
+		this.higherDelta = 0;
+		this.higherRowCount = 0;
+		this.weakSnapshot = null;
+	}
+
+	configure(options?: Partial<D6StepTrackerOptions>): void {
+		if (!options) return;
+		if (options.totalSteps !== undefined) this.opts.totalSteps = options.totalSteps;
+		if (options.settleMs !== undefined) this.opts.settleMs = options.settleMs;
+		if (options.retryMinMs !== undefined) this.opts.retryMinMs = options.retryMinMs;
+		if (options.retryHashChangedMs !== undefined) this.opts.retryHashChangedMs = options.retryHashChangedMs;
+		if (options.weakRowMs !== undefined) this.opts.weakRowMs = options.weakRowMs;
+		if (options.counterMinConfidence !== undefined) this.opts.counterMinConfidence = options.counterMinConfidence;
+		if (options.bloomEvery !== undefined) this.opts.bloomEvery = options.bloomEvery;
+		if (options.bloomFixMaxGap !== undefined) this.opts.bloomFixMaxGap = options.bloomFixMaxGap;
+		if (options.counterConfirmGapMs !== undefined) this.opts.counterConfirmGapMs = options.counterConfirmGapMs;
+		this.leftValue = clamp(this.leftValue, 0, this.opts.totalSteps);
+		this.consumedValue = this.opts.totalSteps - this.leftValue;
+		if (this.seqValue < this.consumedValue) this.seqValue = this.consumedValue;
+	}
+
+	/**
+	 * 重置本局。initialized=false 表示这是中途接手：允许计数器用较低的读数初始化。
+	 */
+	reset(left?: number, initialized?: boolean, time?: number): void {
+		const initialLeft = left === undefined ? this.opts.totalSteps : clamp(left, 0, this.opts.totalSteps);
+		this.leftValue = initialLeft;
+		this.consumedValue = this.opts.totalSteps - initialLeft;
+		this.seqValue = this.consumedValue;
+		this.initializedValue = initialized === undefined ? true : !!initialized;
+		this.phaseValue = 'map';
+		this.clearPending();
+		this.seenRowKey = '';
+		this.seenSince = time === undefined ? 0 : time;
+		this.seenValid = false;
+		this.currentBloomValue = false;
+		this.returnRowKey = '';
+		this.returnSince = 0;
+		this.clearCounterCandidate();
+		this.higherRowKey = '';
+		this.higherDelta = 0;
+		this.higherRowCount = 0;
+		this.weakSnapshot = null;
+	}
+
+	get left(): number {
+		return this.leftValue;
+	}
+
+	get consumed(): number {
+		return this.consumedValue;
+	}
+
+	get islandSeq(): number {
+		return this.seqValue;
+	}
+
+	/** 下一次点击应使用的岛屿序号（重试时不变） */
+	get nextIslandSeq(): number {
+		return this.seqValue + 1;
+	}
+
+	/** 当前地图行对应第几步（0 表示已结束） */
+	get stepNo(): number {
+		return this.leftValue > 0 ? this.opts.totalSteps - this.leftValue + 1 : 0;
+	}
+
+	get pending(): boolean {
+		return this.phaseValue === 'pending';
+	}
+
+	get committed(): boolean {
+		return this.committedValue;
+	}
+
+	get initialized(): boolean {
+		return this.initializedValue;
+	}
+
+	/** 是否有一个偏低读数在等待第二次确认 */
+	get counterPending(): boolean {
+		return this.counterCandidateCount > 0;
+	}
+
+	get phase(): D6StepPhase {
+		return this.phaseValue;
+	}
+
+	/** 放弃当前读数候选（连续重读失败/换行时调用，避免永远等待） */
+	cancelCounterCandidate(): void {
+		this.clearCounterCandidate();
+		this.clearHigherCandidate();
+	}
+
+	/**
+	 * 回滚最近一次 weak_row 确认。
+	 * 调用方用计数器确认“这次点击没有消耗一步”后调用；回滚后 phase=map，
+	 * 步数和岛屿序号恢复到点击前，可以按点击失败重试当前行。
+	 */
+	revertLastWeakStep(): boolean {
+		const snap = this.weakSnapshot;
+		if (!snap) return false;
+		this.leftValue = clamp(snap.left, 0, this.opts.totalSteps);
+		this.consumedValue = this.opts.totalSteps - this.leftValue;
+		this.seqValue = snap.seq;
+		this.weakSnapshot = null;
+		this.clearCounterCandidate();
+		this.clearHigherCandidate();
+		this.clearPending();
+		this.initializedValue = true;
+		return true;
+	}
+
+	/**
+	 * 观测一帧小地图。valid=false 时只刷新稳定状态，不结算待确认步。
+	 */
+	observeMap(obs: D6StepMapObservation): D6StepUpdate {
+		const time = obs.time;
+		const beforeLeft = this.leftValue;
+		const alerts: string[] = [];
+
+		if (!obs.valid) {
+			this.seenValid = false;
+			this.seenRowKey = '';
+			this.seenSince = time;
+			this.currentBloomValue = false;
+			this.returnRowKey = '';
+			this.returnSince = 0;
+			this.clearCounterCandidate();
+			this.clearHigherCandidate();
+			return this.makeUpdate(beforeLeft, false, false, 'invalid', alerts, time);
+		}
+
+		this.currentBloomValue = !!obs.bloom;
+
+		if (obs.rowKey !== this.seenRowKey) {
+			this.seenRowKey = obs.rowKey;
+			this.seenSince = time;
+			this.seenValid = true;
+			// 换行后旧的偏低读数候选不再可信，必须在新行重新读两次。
+			this.clearCounterCandidate();
+		} else if (!this.seenValid) {
+			this.seenValid = true;
+			this.seenSince = time;
+		}
+		const stable = this.seenValid && time - this.seenSince >= this.opts.settleMs;
+
+		if (this.phaseValue === 'pending') {
+			const elapsed = time - this.pendingTime;
+			const sameRow = !!this.pendingRowKey && obs.rowKey === this.pendingRowKey;
+			const hashChanged = !!this.pendingHash && !!obs.mapHash && obs.mapHash !== this.pendingHash;
+
+			if (this.committedValue) {
+				// 归图也要重新稳定：连续两行结构完全相同时，行指纹不会变化，
+				// 不能沿用点击前的稳定时间，否则会在回图动画/输入锁里立刻点击。
+				if (obs.rowKey !== this.returnRowKey) {
+					this.returnRowKey = obs.rowKey;
+					this.returnSince = time;
+				}
+				const returnStable = time - this.returnSince >= this.opts.settleMs;
+				if (returnStable) {
+					const evidence = this.evidenceValue || 'island';
+					const pendingElapsed = time - this.pendingTime;
+					this.consumeStep();
+					return this.makeUpdate(beforeLeft, true, false, evidence, alerts, time, true, pendingElapsed);
+				}
+				return this.makeUpdate(beforeLeft, false, false, 'return_wait', alerts, time, false);
+			}
+
+			if (sameRow) {
+				const retryAfter = hashChanged ? this.opts.retryHashChangedMs : this.opts.retryMinMs;
+				if (stable && elapsed >= retryAfter) {
+					this.clearPending();
+					if (hashChanged) alerts.push('retry_hash_changed');
+					return this.makeUpdate(beforeLeft, false, true, 'click_failed', alerts, time, undefined, elapsed);
+				}
+				return this.makeUpdate(beforeLeft, false, false, hashChanged ? 'animating' : 'pending', alerts, time);
+			}
+
+			// 地图行已变化但没有岛屿证据：先等稳定，超过 weakRowMs 才弱确认。
+			// weak 确认可能把“点击失败但画面变了”误算成一步；调用方会用计数器
+			// 再次校验，并可通过 revertLastWeakStep() 回滚。
+			if (stable && elapsed >= this.opts.weakRowMs) {
+				const snapshot = { left: this.leftValue, consumed: this.consumedValue, seq: this.seqValue };
+				this.consumeStep();
+				this.weakSnapshot = snapshot;
+				alerts.push('weak_row_confirm');
+				return this.makeUpdate(beforeLeft, true, false, 'weak_row', alerts, time, undefined, elapsed);
+			}
+			return this.makeUpdate(beforeLeft, false, false, 'row_changed_wait', alerts, time);
+		}
+
+		if (stable && obs.bloom) {
+			this.applyBloomCheck(alerts);
+		}
+		return this.makeUpdate(beforeLeft, false, false, 'map', alerts, time);
+	}
+
+	/**
+	 * 记录一次岛屿界面证据。只标记 committed，真正扣步仍等下一次稳定地图。
+	 */
+	noteIsland(time: number, source: string): boolean {
+		if (this.phaseValue !== 'pending') return false;
+		if (this.committedValue) return false;
+		this.committedValue = true;
+		this.evidenceValue = source || 'island';
+		this.returnRowKey = '';
+		this.returnSince = 0;
+		return true;
+	}
+
+	/**
+	 * 记录一次已发出的点击。重试时不要重复调用；调用方只能在 phase=map 时调用。
+	 */
+	noteClick(time: number, rowKey: string, mapHash?: string): void {
+		if (this.phaseValue === 'pending') return;
+		this.phaseValue = 'pending';
+		this.pendingRowKey = rowKey || '';
+		this.pendingHash = mapHash || '';
+		this.pendingTime = time;
+		this.pendingLeft = this.leftValue;
+		this.committedValue = false;
+		this.evidenceValue = '';
+		this.returnRowKey = '';
+		this.returnSince = 0;
+		this.clearCounterCandidate();
+		this.weakSnapshot = null;
+	}
+
+	/**
+	 * 记录一次回合数字读数。只有 phase=map 且地图已稳定时才允许校准；
+	 * 待确认期间只用于判断计数器是否下降（不直接校准）。
+	 */
+	noteCounter(
+		time: number,
+		counterLeft: number,
+		confidence: number,
+		stable: boolean,
+		rowKey?: string,
+	): D6StepCounterUpdate {
+		const beforeLeft = this.leftValue;
+		const alerts: string[] = [];
+		if (!isFinite(counterLeft)) {
+			return this.makeCounterUpdate(beforeLeft, false, false, false, 'invalid', alerts);
+		}
+		const value = clamp(Math.round(counterLeft), 0, this.opts.totalSteps);
+		if (confidence < this.opts.counterMinConfidence) {
+			return this.makeCounterUpdate(beforeLeft, false, false, false, 'low_confidence', alerts);
+		}
+
+		if (this.phaseValue === 'pending') {
+			if (value < this.pendingLeft) {
+				// 没有岛屿证据时，计数器下降也要连续一致才确认：
+				// 正常 1 步要求两次；大跳变/个位数疑似丢前导 1 时要求三次。
+				const drop = this.pendingLeft - value;
+				const required = this.counterRequiredReads(drop, value);
+				if (!this.committedValue && !this.confirmCounterCandidate(value, time, required)) {
+					return this.makeCounterUpdate(beforeLeft, false, false, false, 'counter_drop_wait', alerts);
+				}
+				this.committedValue = true;
+				this.evidenceValue = 'counter';
+				// 计数器下降只标记 committed；真正扣步等下一次归图稳定后的 observeMap，
+				// 与“下一次地图解析成功才 +1”的语义保持一致。
+				return this.makeCounterUpdate(beforeLeft, false, true, false, 'counter_drop_wait', alerts);
+			}
+			if (value > this.pendingLeft) {
+				this.clearCounterCandidate();
+				return this.makeCounterUpdate(beforeLeft, false, false, false, 'higher_pending', alerts);
+			}
+			this.clearCounterCandidate();
+			return this.makeCounterUpdate(beforeLeft, false, false, false, 'equal_pending', alerts);
+		}
+
+		if (!stable) {
+			return this.makeCounterUpdate(beforeLeft, false, false, false, 'unstable', alerts);
+		}
+
+		// 绽放行只允许落在 5/10/15/20 步；如果计数器想把已纠偏的绽放步拉回非倍数，
+		// 以绽放规则为准（中途接手尚未初始化时除外，此时计数器是唯一绝对信息）。
+		if (this.initializedValue && this.currentBloomValue && value !== this.leftValue) {
+			const bloomStepNo = this.opts.totalSteps - value + 1;
+			const drop = this.leftValue - value;
+			if (bloomStepNo % this.opts.bloomEvery !== 0 || drop > 2) {
+				this.clearCounterCandidate();
+				return this.makeCounterUpdate(beforeLeft, false, false, false, 'bloom_conflict', alerts);
+			}
+		}
+
+		// 上一局 boss 已把 left 置 0，又出现新的地图：只有接近满步数的读数才当成新一局，
+		// 避免 boss 失败回地图时把 0/1 步误判成新局。
+		if (this.leftValue <= 0 && value >= this.opts.totalSteps - 1) {
+			if (this.confirmCounterCandidate(value, time, 2)) {
+				this.applyCalibration(value);
+				this.initializedValue = true;
+				alerts.push('restart_calibrated');
+				return this.makeCounterUpdate(beforeLeft, true, false, false, 'restart', alerts);
+			}
+			return this.makeCounterUpdate(beforeLeft, false, false, false, 'restart_wait', alerts);
+		}
+
+		if (!this.initializedValue) {
+			if (value === this.leftValue) {
+				this.initializedValue = true;
+				this.clearCounterCandidate();
+				return this.makeCounterUpdate(beforeLeft, true, false, false, 'init_match', alerts);
+			}
+			if (value < this.leftValue) {
+				const required = this.counterRequiredReads(this.leftValue - value, value);
+				if (this.confirmCounterCandidate(value, time, required)) {
+					this.applyCalibration(value);
+					this.initializedValue = true;
+					alerts.push('resume_calibrated');
+					return this.makeCounterUpdate(beforeLeft, true, false, false, 'resume', alerts);
+				}
+				return this.makeCounterUpdate(beforeLeft, false, false, false, 'resume_wait', alerts);
+			}
+			return this.makeCounterUpdate(beforeLeft, false, false, false, 'higher', alerts);
+		}
+
+		if (value === this.leftValue) {
+			this.clearCounterCandidate();
+			this.clearHigherCandidate();
+			return this.makeCounterUpdate(beforeLeft, true, false, false, 'match', alerts);
+		}
+		if (value < this.leftValue) {
+			// 向下校准：普通漏 1~2 步要求连续两次一致；大跳变或个位数疑似丢前导 1 时要求三次。
+			this.clearHigherCandidate();
+			const drop = this.leftValue - value;
+			const required = this.counterRequiredReads(drop, value);
+			if (this.confirmCounterCandidate(value, time, required)) {
+				this.applyCalibration(value);
+				alerts.push(drop === 1 ? 'gap_1' : 'gap_' + drop);
+				return this.makeCounterUpdate(beforeLeft, true, false, false, 'lower', alerts);
+			}
+			return this.makeCounterUpdate(beforeLeft, false, false, false, 'lower_wait', alerts);
+		}
+
+		// 计数器比计算值高：可能是旧行读数，也可能是计算多算了一步。
+		// - 绽放行：计数器指向 5 的倍数而当前不是，直接按绽放锚点纠正；
+		// - 普通行：同一正差值连续跨两个不同地图行才纠正，避免单行旧值误判。
+		// 注意：这里不阻塞点击；即使本行没纠正，下一行也会在点击前把步数拉回。
+		const higherDelta = value - this.leftValue;
+		if (higherDelta > 2 || !rowKey || confidence < 0.8) {
+			this.clearHigherCandidate();
+			return this.makeCounterUpdate(beforeLeft, false, false, false, 'higher', alerts);
+		}
+		if (this.initializedValue && this.currentBloomValue) {
+			const counterStepNo = this.opts.totalSteps - value + 1;
+			if (counterStepNo % this.opts.bloomEvery === 0 && this.stepNo % this.opts.bloomEvery !== 0) {
+				this.applyCalibration(value);
+				alerts.push('higher_bloom_fix');
+				return this.makeCounterUpdate(beforeLeft, true, false, false, 'higher_bloom', alerts);
+			}
+		}
+		if (rowKey !== this.higherRowKey) {
+			if (this.higherDelta === higherDelta && this.higherRowCount > 0) {
+				this.higherRowCount++;
+			} else {
+				this.higherRowCount = 1;
+				this.higherDelta = higherDelta;
+			}
+			this.higherRowKey = rowKey;
+		} else if (this.higherDelta !== higherDelta) {
+			this.higherRowCount = 1;
+			this.higherDelta = higherDelta;
+		}
+		if (this.higherRowCount >= 2) {
+			this.applyCalibration(value);
+			alerts.push('higher_recover');
+			return this.makeCounterUpdate(beforeLeft, true, false, false, 'higher_recover', alerts);
+		}
+		return this.makeCounterUpdate(beforeLeft, false, false, false, 'higher_wait', alerts);
+	}
+
+	/** 偏低读数需要几次一致：大跳变/疑似丢前导 1 时要求三次 */
+	private counterRequiredReads(drop: number, value: number): number {
+		if (drop > 2) return 3;
+		if (this.leftValue >= 10 && value < 10) return 3;
+		return 2;
+	}
+
+	noteBoss(): void {
+		this.clearPending();
+		this.clearCounterCandidate();
+		this.clearHigherCandidate();
+		this.leftValue = 0;
+		this.consumedValue = this.opts.totalSteps;
+		this.seqValue = Math.max(this.seqValue, this.consumedValue);
+		this.initializedValue = true;
+	}
+
+	private consumeStep(): void {
+		if (this.leftValue > 0) {
+			this.leftValue -= 1;
+			this.consumedValue = this.opts.totalSteps - this.leftValue;
+			if (this.seqValue < this.consumedValue) this.seqValue = this.consumedValue;
+		}
+		this.initializedValue = true;
+		this.clearPending();
+		this.clearCounterCandidate();
+		this.weakSnapshot = null;
+	}
+
+	private applyCalibration(newLeft: number): void {
+		this.leftValue = clamp(newLeft, 0, this.opts.totalSteps);
+		this.consumedValue = this.opts.totalSteps - this.leftValue;
+		if (this.seqValue < this.consumedValue) this.seqValue = this.consumedValue;
+		this.initializedValue = true;
+		this.clearCounterCandidate();
+		this.clearHigherCandidate();
+		this.weakSnapshot = null;
+	}
+
+	private confirmCounterCandidate(value: number, time: number, requiredCount: number): boolean {
+		if (this.counterCandidateValue === value && time - this.counterCandidateTime <= this.opts.counterConfirmGapMs) {
+			this.counterCandidateCount++;
+		} else {
+			this.counterCandidateValue = value;
+			this.counterCandidateCount = 1;
+		}
+		this.counterCandidateTime = time;
+		return this.counterCandidateCount >= requiredCount;
+	}
+
+	private clearCounterCandidate(): void {
+		this.counterCandidateValue = -1;
+		this.counterCandidateTime = 0;
+		this.counterCandidateCount = 0;
+	}
+
+	private clearHigherCandidate(): void {
+		this.higherRowKey = '';
+		this.higherDelta = 0;
+		this.higherRowCount = 0;
+	}
+
+	private clearPending(): void {
+		this.phaseValue = 'map';
+		this.pendingRowKey = '';
+		this.pendingHash = '';
+		this.pendingTime = 0;
+		this.pendingLeft = this.leftValue;
+		this.committedValue = false;
+		this.evidenceValue = '';
+		this.returnRowKey = '';
+		this.returnSince = 0;
+	}
+
+	private applyBloomCheck(alerts: string[]): void {
+		const stepNo = this.stepNo;
+		if (stepNo <= 0) return;
+		const mod = stepNo % this.opts.bloomEvery;
+		if (mod === 0) return;
+		const expected = stepNo + (this.opts.bloomEvery - mod);
+		const gap = expected - stepNo;
+		if (expected <= this.opts.totalSteps && gap <= this.opts.bloomFixMaxGap) {
+			const newLeft = this.opts.totalSteps - (expected - 1);
+			// 只允许少算方向的纠偏：newLeft < left 表示多消耗了步数。
+			if (newLeft < this.leftValue) {
+				this.leftValue = newLeft;
+				this.consumedValue = this.opts.totalSteps - newLeft;
+				if (this.seqValue < this.consumedValue) this.seqValue = this.consumedValue;
+				this.initializedValue = true;
+				alerts.push('bloom_fix:' + stepNo + '->' + expected);
+				// 纠偏后当前行就是预期步，不再重复告警。
+				return;
+			}
+		}
+		alerts.push('bloom_mismatch:' + stepNo);
+	}
+
+	private makeUpdate(
+		beforeLeft: number,
+		confirmed: boolean,
+		retry: boolean,
+		reason: string,
+		alerts: string[],
+		time: number,
+		settledOverride?: boolean,
+		elapsedOverride?: number,
+	): D6StepUpdate {
+		const seenStable = this.seenValid && time - this.seenSince >= this.opts.settleMs;
+		const elapsed = elapsedOverride === undefined
+			? (this.phaseValue === 'pending' ? time - this.pendingTime : 0)
+			: elapsedOverride;
+		let waitMs = 0;
+		if (this.phaseValue === 'pending') {
+			if (this.committedValue) waitMs = Math.max(0, this.opts.settleMs - (time - this.returnSince));
+		} else if (this.seenValid) {
+			waitMs = Math.max(0, this.opts.settleMs - (time - this.seenSince));
+		}
+		return {
+			left: this.leftValue,
+			consumed: this.consumedValue,
+			islandSeq: this.seqValue,
+			stepNo: this.stepNo,
+			phase: this.phaseValue,
+			pending: this.phaseValue === 'pending',
+			committed: this.committedValue,
+			stable: seenStable,
+			settled: settledOverride === undefined ? seenStable : settledOverride,
+			waitMs: waitMs,
+			confirmed: confirmed,
+			retry: retry,
+			reason: reason,
+			evidence: this.evidenceValue,
+			elapsed: elapsed,
+			alerts: alerts,
+			leftBefore: beforeLeft,
+		};
+	}
+
+	private makeCounterUpdate(
+		beforeLeft: number,
+		accepted: boolean,
+		committed: boolean,
+		confirmed: boolean,
+		reason: string,
+		alerts: string[],
+	): D6StepCounterUpdate {
+		return {
+			accepted: accepted,
+			committed: committed,
+			confirmed: confirmed,
+			left: this.leftValue,
+			consumed: this.consumedValue,
+			islandSeq: this.seqValue,
+			stepNo: this.stepNo,
+			leftBefore: beforeLeft,
+			leftAfter: this.leftValue,
+			reason: reason,
+			alerts: alerts,
+		};
+	}
+}
+
+// ===================== 五、未知节点日志（原 d6jueLog） =====================
+export function d6jueUnknownLog(line: string): void {
+	if (!isD6DebugMode()) return;
+	try {
+		const dir = context.getExternalFilesDir(null);
+		if (!dir) return;
+		files.append(
+			dir.getAbsolutePath() + '/d6jue_unknown.log',
+			`[${new Date().toISOString()}] ${line}\n`,
+		);
+	} catch (e) {
+		// 记录失败不能影响主流程
+	}
+}
 
 interface D6RegionSample {
 	hash: string;
@@ -183,7 +1726,7 @@ function d6StepRowKey(state: D6MapState): string {
  * 只认已确认步数/岛屿序号，不认 pending：pending 只表示“点击已发出、等确认”，
  * 用它判断会让开局过渡帧（还没进地图）和真正的新一局混在一起。
  */
-function d6RunHasProgress(): boolean {
+function d6RunHasProgress(stepTracker: D6StepTracker | null | undefined): boolean {
 	if (!stepTracker) return false;
 	return stepTracker.consumed > 0 || stepTracker.islandSeq > 0;
 }
@@ -223,11 +1766,9 @@ const D6_MAP_SETTLE_MS = 350;
 //   保证最终点击落在 >= 1400ms，兼顾零吞点击与非战后加速。
 const D6_POST_REWARD_MAP_READ_MIN_MS = 650;
 const D6_POST_REWARD_MAP_CLICK_MIN_MS = 1400;
-const D6_POST_REWARD_WINDOW_MS = 4000;
 // 宁息商店退回主地图后的点击下限保护（从点击退店按钮起算）：
 // - 普通商店退场：保底 1850ms，覆盖唤息右侧商店（two-right/three-right）偶发 1.5s 极快退场吞点击；
 // - 最右位 four-4（唤息宁息）退场：无论跳向何槽位（three-left/center/right 均有重试记录），统一保底 2150ms 让 3D 镜头回正。
-const D6_SHOP_EXIT_WINDOW_MS = 4500;
 const D6_SHOP_EXIT_CLICK_MIN_MS = 1850;
 const D6_SHOP_EXIT_FOUR4_CLICK_MIN_MS = 2150;
 // 小地图连续识别到 unknown 满 10s 才弹提示/写告警，过滤退岛首帧淡入残影；
@@ -369,30 +1910,26 @@ const buffColorKey = (name: string) => `六道觉_buff_${name.replace(/\u00b7/g,
 const CAUTION_BUFF_CHIFEN = '炽焚天火';
 // 已取色的已知 buff（含黑名单）
 const D6_KNOWN_BUFF_NAMES = [...D6_BUFF_BLACKLIST, CAUTION_BUFF_CHIFEN, '六道化身', '洞察之力', '极道轰炸'];
-let buffPatternWarned = false;
 
 /**
  * 六道之门·觉完整挂机
  *
- * 右上角小地图识别逻辑在 src/common/d6jueMap.ts：
+ * 右上角小地图识别逻辑复用 @/common/d6Tools 与本文件第一部分（孔雀国模板/形状补判）：
  * - 按金色像素密度找出岛屿图标并分类（鏖战/混沌/神秘/宁息/绽放），
  *   取当前可进入的一排亮色节点，按从左到右对应主地图固定选择位（OP.MAP_SLOTS）。
- * - 步数推进由 src/common/d6jueStepTracker.ts 结合地图切换、岛屿证据与回合数字校验。
+ * - 步数推进由本文件第四部分 D6StepTracker 结合地图切换、岛屿证据与回合数字校验。
  *
  * 建议方案顺序：
  * [690, 509, 510, 0, 1, 323, 2, 3, 24, 29, 503]
  * 注意：本功能应排在[2退出结算]前。
  */
-// 主地图固定选择位（1280x720 开发坐标），下标与 d6jueMap.ts 的 D6_MAP_SLOTS 一致。
+// 主地图固定选择位（1280x720 开发坐标），下标与 @/common/d6Tools 的 D6_MAP_SLOTS 一致。
 // 运行时用于两件事：OP.MAP_SLOTS 的固定点击区；横幅锚点检测时反推截图缩放比例。
 // 混沌秘宝/绽放离开按钮均含渐变背景点，固定用 88 的相似度检查（容差 31）：
 // - 绽放点 (1073,693) 在绽放实机帧上通道差约 1~15（<=31），而在混沌秘宝截图中差 53（>31），
 //   因此 OP.BLOOM_LEAVE 用 88 先判不会误伤 OP.CHAOS_CHEST，又能彻底杜绝全局高 colorSimilar 漏判绽放后落入秘宝误抢。
 const D6_CHEST_SIMILAR = 88;
 const D6_BLOOM_SIMILAR = 88;
-// 绽放(OP.BLOOM_LEAVE)/混沌秘宝(OP.CHAOS_CHEST) 点击右下角「离开」后的防连点冷却（接在 afterSleep=1000ms 之后，总计 2000ms），
-// 既让回图后可立即读小地图，又彻底防止退场过渡期二次点击误触主地图同位置的「唤息」。
-const D6_RIGHT_LEAVE_COOLDOWN_MS = 1000;
 // 单次 buff 界面最多允许刷新次数兜底，防止任何异常下无限刷新。
 const D6_BUFF_REFRESH_MAX_PER_SCREEN = 8;
 
@@ -445,36 +1982,25 @@ const D6_MAP_CLICK_DIST: Array<D6MapClickDistribution | null> = [
 	null, // four-4
 ];
 
-// 横幅锚点 x 缓存：重试成功一次后，把真实横幅 x 作为后续随机分布的中心。
-// 只缓存 x（不同行非常稳定）；y 仍由分布覆盖行高波动。
-const d6MapAnchorXCache: { [slotIndex: number]: number } = {};
-
-let d6NormalSpare: number | null = null;
-
 function d6NormalRandom(): number {
-	if (d6NormalSpare !== null) {
-		const v = d6NormalSpare;
-		d6NormalSpare = null;
-		return v;
-	}
 	let u = 0;
 	let v = 0;
 	while (u === 0) u = Math.random();
 	while (v === 0) v = Math.random();
-	const r = Math.sqrt(-2 * Math.log(u));
-	const a = 2 * Math.PI * v;
-	d6NormalSpare = r * Math.sin(a);
-	return r * Math.cos(a);
+	return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
 function d6Clamp(value: number, min: number, max: number): number {
 	return value < min ? min : (value > max ? max : value);
 }
 
-function pickD6MapClickPoint(slotIndex: number): { x: number; y: number; cx: number; cy: number } | null {
+function pickD6MapClickPoint(
+	slotIndex: number,
+	anchorXCache?: { [slotIndex: number]: number },
+): { x: number; y: number; cx: number; cy: number } | null {
 	const dist = D6_MAP_CLICK_DIST[slotIndex];
 	if (!dist) return null;
-	const cachedX = d6MapAnchorXCache[slotIndex];
+	const cachedX = anchorXCache ? anchorXCache[slotIndex] : undefined;
 	const cx = cachedX === undefined ? dist.cx : d6Clamp(cachedX, dist.xMin, dist.xMax);
 	const x = d6Clamp(cx + d6NormalRandom() * dist.sx, dist.xMin, dist.xMax);
 	const y = d6Clamp(dist.cy + d6NormalRandom() * dist.sy, dist.yMin, dist.yMax);
@@ -595,7 +2121,7 @@ export class Func323 implements IFuncOrigin {
 		],
 		notForCnt: true,
 	}, { // 8 MAP_SLOTS: 主地图固定选择位（只按小地图推断的数量/顺序点击，不做状态判定）
-		// 下标与 d6jueMap.ts 的 D6_MAP_SLOTS 严格一致：
+		// 下标与 @/common/d6Tools 的 D6_MAP_SLOTS 严格一致：
 		// 0=单个(中)；1=两个(左)；2=两个(右)；3=三个(左)；4=三个(中)；5=三个(右)；6~9=四个(从左到右)。
 		// 实测：点岛屿平台/水面无效，必须点岛屿上方的竖排横幅/名称。以下区域都对准横幅。
 		oper: [
@@ -662,7 +2188,15 @@ export class Func323 implements IFuncOrigin {
 			[center, 1280, 720, 10, 20, 50, 65, 350], // 关闭/返回
 		],
 	}, { // 13 BLESSING_USE: 万相赐福使用
-		...createD6BlessingOperator('center'),
+		desc: [1280, 720, [
+			[center, 616, 336, 0x8b62a3],
+			[center, 653, 336, 0x8d64a5],
+			[center, 631, 349, 0x5a4273],
+			[center, 662, 376, 0xf8e627],
+			[center, 730, 444, 0xf3b25e],
+		]],
+		oper: [[center, 1280, 720, 674, 432, 786, 459, 700]],
+		notForCnt: true,
 	}, { // 14 CHAOS_CHEST: 混沌_幸运秘宝
 		desc: [1280, 720,
 			[
@@ -864,10 +2398,11 @@ export class Func323 implements IFuncOrigin {
 		],
 	}];
 	operatorFunc(thisScript: Script, thisOperator: IFuncOperator[]): boolean {
+		const g = thisScript.global;
 		// Rhino 首次调用 analyzeD6Map 才编译其中的热点循环，导致进图后第一次识别明显变慢。
 		// 这里在 323 首次执行时用合成图预热，把一次性成本提前到开局阶段。
-		if (!mapWarmedUp) {
-			mapWarmedUp = true;
+		if (!g.d6jueWarmed) {
+			g.d6jueWarmed = true;
 			warmUpD6Map();
 			let warmBmp: any = null;
 			try {
@@ -884,7 +2419,6 @@ export class Func323 implements IFuncOrigin {
 			}
 		}
 		const thisConf = thisScript.scheme.config['323'] || {};
-		const g = thisScript.global;
 		const debugMode = isD6DebugMode();
 		const mapSettleMs = D6_MAP_SETTLE_MS;
 		const mapRetryMs = D6_MAP_SIG_WAIT;
@@ -892,11 +2426,81 @@ export class Func323 implements IFuncOrigin {
 		const stepRetryMs = D6_STEP_RETRY_MS;
 		const now = () => new Date().getTime();
 
+		const createRun = (mapSwitchLogged = false, buffPatternWarned = false) => ({
+			stepTracker: null as D6StepTracker | null,
+			stepCounterRead: null as {
+				rowKey: string;
+				result: D6StepCounterResult | null;
+				attempts: number;
+				firstTime: number;
+				lastTime: number;
+				exhausted: boolean;
+				missLogged: boolean;
+				rejectLogged: boolean;
+				waitLogged: boolean;
+				matchLogged: boolean;
+				pendingTimeoutLogged: boolean;
+			} | null,
+			mapCache: null as { hash: string; state: D6MapState | null } | null,
+			lastMapHash: '',
+			hasReadMap: false,
+			mapSwitchLogged,
+			buffPatternWarned,
+			bossDetectLogged: false,
+			shopGridMissLogged: false,
+			shopEnterTime: 0,
+			lastWalletOcrTime: 0,
+			startRepeatIgnored: false,
+			islandKey: '',
+			islandGainDone: false,
+			islandBuffGainDone: false,
+			preSkillBuffSample: null as D6RegionSample | null,
+			huanxiUsedSeq: -1,
+			lastSlot: '',
+			mapReadUnlockAt: 0,
+			mapClickUnlockAt: 0,
+			unknownFirstAt: 0,
+			unknownLastAt: 0,
+			unknownNotified: false,
+			buffLock: null as { start: number; until: number; ms: number; sample: D6RegionSample | null } | null,
+			buffScreen: null as {
+				settled: boolean;
+				refreshCount: number;
+				refreshFailCount: number;
+				lastRefreshAt: number;
+				lastSeenAt: number;
+				walletOcrSkipUntil: number;
+			} | null,
+			buffLastPickAt: 0,
+			pendingCost: null as { cost: number; source: string; walletBefore: number; at: number } | null,
+			huanxi: null as { at: number; beforeSig: string; candidateSig: string; candidateAt: number } | null,
+			shopBuy: null as { stage: number; at: number; lastOper: number[][]; retried: boolean } | null,
+			anchorXCache: {} as { [slotIndex: number]: number },
+		});
+		const getRun = () => {
+			if (!g.d6jueRun) g.d6jueRun = createRun();
+			return g.d6jueRun;
+		};
+		const getBuffScreen = () => {
+			const r = getRun();
+			if (!r.buffScreen) {
+				r.buffScreen = {
+					settled: false,
+					refreshCount: 0,
+					refreshFailCount: 0,
+					lastRefreshAt: 0,
+					lastSeenAt: 0,
+					walletOcrSkipUntil: 0,
+				};
+			}
+			return r.buffScreen;
+		};
+
 		// 首领战超过 60 秒仍未结算，停止脚本，避免失败界面未识别时无限挂机
 		if (g.d6jueBossStartTime && now() - g.d6jueBossStartTime > 60000) {
 			const msg = '首领战超过60秒未结束，停止脚本';
 			console.log('[d6jue] ' + msg);
-			d6jueAnalysisLog('boss.timeout', {
+			d6AnalysisLog('boss.timeout', {
 				step: g.d6jueStepLeft || 0,
 				power: g.d6juePowerLevel || 0,
 				lei: g.d6jueLeiLevel || 0,
@@ -912,30 +2516,34 @@ export class Func323 implements IFuncOrigin {
 			if (ms >= 120) console.log(line);
 			if (alwaysFile || ms >= 120) perfLogLine(line);
 		};
-		if (!mapSwitchLogged) {
+		const run0 = getRun();
+		if (!run0.mapSwitchLogged) {
 			const orderText = (priority: { [key: string]: number }) => Object.keys(priority)
 				.sort((a, b) => priority[b] - priority[a])
 				.join(' > ');
 			console.log('[d6jue-map] 识别方式=图标模板+行列结构推断，主地图按可达节点顺序点固定选择位');
 			console.log(`[d6jue-map] 岛屿顺序(未通关): ${orderText(MAP_PRIORITY)}`);
 			console.log(`[d6jue-map] 岛屿顺序(通关后): ${orderText(MAP_PRIORITY_CLEARED)}`);
-			mapSwitchLogged = true;
+			run0.mapSwitchLogged = true;
 		}
 
 		// 过滤没有 desc 的 operator（如仅含点击坐标的 OP.MAP_SLOTS）
 		const isReady = (item?: IFuncOperator): item is IFuncOperator => !!(item && item.desc && item.desc.length);
 
-		// 步数状态机：纯逻辑在 d6jueStepTracker.ts，这里只负责配置和同步到 g。
+		// 步数状态机：纯逻辑在上方 D6StepTracker，这里只负责配置和同步到 g。
 		const getStepTracker = (): D6StepTracker => {
-			if (!stepTracker) {
+			const r = getRun();
+			if (!r.stepTracker) {
 				// 进程刚启动时无法确定是“新开局”还是“中途接手”：
 				// 先按满步数、未初始化处理，由计数器连续两次一致后再校准到真实剩余步数。
 				// 这样不会把上一次运行残留的 g.d6jueStepLeft 当成当前局的步数。
-				stepTracker = new D6StepTracker({ totalSteps: D6_TOTAL_STEPS });
-				stepTracker.reset(D6_TOTAL_STEPS, false, now());
-				d6jueAnalysisLog('step.init', { left: D6_TOTAL_STEPS, mode: 'lazy' });
+				const tracker = new D6StepTracker({ totalSteps: D6_TOTAL_STEPS });
+				tracker.reset(D6_TOTAL_STEPS, false, now());
+				r.stepTracker = tracker;
+				d6AnalysisLog('step.init', { left: D6_TOTAL_STEPS, mode: 'lazy' });
 			}
-			stepTracker.configure({
+			const tracker = r.stepTracker as D6StepTracker;
+			tracker.configure({
 				totalSteps: D6_TOTAL_STEPS,
 				settleMs: mapSettleMs,
 				retryMinMs: stepRetryMs,
@@ -948,7 +2556,7 @@ export class Func323 implements IFuncOrigin {
 				bloomFixMaxGap: 2,
 				counterConfirmGapMs: 2000,
 			});
-			return stepTracker;
+			return tracker;
 		};
 		const syncStepState = () => {
 			const tracker = getStepTracker();
@@ -957,13 +2565,14 @@ export class Func323 implements IFuncOrigin {
 		};
 		// 岛屿界面证据：只标记 committed，真正扣步等下一次稳定地图。
 		const noteStepIsland = (source: string) => {
-			if (!stepTracker || !stepTracker.pending) return;
-			if (!stepTracker.noteIsland(now(), source)) return;
-			d6jueAnalysisLog('step.island_seen', {
+			const tracker = g.d6jueRun && (g.d6jueRun.stepTracker as D6StepTracker | null);
+			if (!tracker || !tracker.pending) return;
+			if (!tracker.noteIsland(now(), source)) return;
+			d6AnalysisLog('step.island_seen', {
 				source,
-				left: stepTracker.left,
-				step: stepTracker.stepNo,
-				seq: stepTracker.islandSeq,
+				left: tracker.left,
+				step: tracker.stepNo,
+				seq: tracker.islandSeq,
 			});
 		};
 		getStepTracker();
@@ -976,7 +2585,8 @@ export class Func323 implements IFuncOrigin {
 			const matched = !!thisScript.oper({ id: 323, name, operator }, retest);
 			const dt = now() - t0;
 			if (debugMode && dt >= 120) perfLog(`oper ${name}`, dt, `matched=${matched} retest=${retest}`);
-			if (matched && stepTracker && stepTracker.pending) {
+			const tracker = g.d6jueRun && (g.d6jueRun.stepTracker as D6StepTracker | null);
+			if (matched && tracker && tracker.pending) {
 				for (let i = 0; i < indexes.length; i++) {
 					if (!D6_STEP_MAP_OPERATORS[indexes[i]]) {
 						noteStepIsland(name);
@@ -1028,25 +2638,21 @@ export class Func323 implements IFuncOrigin {
 		// 普通界面靠“界面消失”立即解锁；混沌精英第二轮界面不会消失，
 		// 满 D6_BUFF_SELECT_LOCK_MIN_MS 后若采样确认卡面已换新且相邻帧稳定，提前解锁，
 		// 避免每次都等满 1.8s 超时；未检测到换卡时保留 1.8s 超时兜底，防重复点击旧卡。
-		const buffSelectLocked = () => buffSelectLockActive && now() < buffSelectLockUntil;
+		const buffSelectLocked = () => {
+			const lock = g.d6jueRun && g.d6jueRun.buffLock;
+			return !!(lock && now() < lock.until);
+		};
 		const clearBuffSelectLock = () => {
-			buffSelectLockActive = false;
-			buffSelectLockStart = 0;
-			buffSelectLockUntil = 0;
-			buffSelectLockMs = 0;
-			buffSelectLockSample = null;
+			if (g.d6jueRun) g.d6jueRun.buffLock = null;
 		};
 		const lockBuffSelect = (ms = D6_BUFF_SELECT_LOCK_MS, sample: D6RegionSample | null = null) => {
 			const t = now();
-			buffSelectLockActive = true;
-			buffSelectLockStart = t;
-			buffSelectLockMs = ms;
-			buffSelectLockUntil = t + ms;
-			buffSelectLockSample = sample;
+			getRun().buffLock = { start: t, until: t + ms, ms, sample };
 		};
 
 		// 选择锁：buff/舞技界面已经切走就解除；混沌精英确认换卡稳定可提前解除；超时兜底，避免卡死
-		if (buffSelectLockActive) {
+		const activeBuffLock = g.d6jueRun && g.d6jueRun.buffLock;
+		if (activeBuffLock) {
 			const selectOps = [OP.BUFF_REFRESH, OP.SKILL_UPGRADE_PICK, OP.BUFF_REFRESH_DARK].map(index => thisOperator[index]).filter(isReady);
 			const buffCardOps = [OP.BUFF_REFRESH, OP.BUFF_REFRESH_DARK].map(index => thisOperator[index]).filter(isReady);
 			const skillModalOps = [OP.SKILL_UPGRADE_PICK].map(index => thisOperator[index]).filter(isReady);
@@ -1066,20 +2672,21 @@ export class Func323 implements IFuncOrigin {
 				operator: skillModalOps,
 			}, thisScript.scheme.commonConfig);
 			const stillSelecting = checkStillSelecting();
-			if (!stillSelecting || now() >= buffSelectLockUntil) {
+			if (!stillSelecting || now() >= activeBuffLock.until) {
 				// 锁到期时选择界面还在：记录一次便于确认是否由选择锁超时解除。
 				if (stillSelecting) {
-					d6jueAnalysisLog('buff.lock_timeout', { ms: buffSelectLockMs || D6_BUFF_SELECT_LOCK_MS });
+					d6AnalysisLog('buff.lock_timeout', { ms: activeBuffLock.ms || D6_BUFF_SELECT_LOCK_MS });
 				}
 				clearBuffSelectLock();
 			} else if (
-				buffSelectLockSample
-					&& now() - buffSelectLockStart >= D6_BUFF_SELECT_LOCK_MIN_MS
+				activeBuffLock.sample
+					&& now() - activeBuffLock.start >= D6_BUFF_SELECT_LOCK_MIN_MS
 					&& checkBuffCardsVisible()
 					&& !checkSkillModalVisible()
 			) {
+				const lockSample = activeBuffLock.sample as D6RegionSample;
 				const curSample = readBuffCardsSample();
-				const swap = isBuffCardsSwapped(buffSelectLockSample, curSample);
+				const swap = isBuffCardsSwapped(lockSample, curSample);
 				if (swap.swapped) {
 					// 确认到新一组卡出现后，隔 150ms 再验一帧稳定，避开获得技能横幅淡出期
 					sleep(D6_BUFF_REFRESH_CONFIRM_MS);
@@ -1088,10 +2695,10 @@ export class Func323 implements IFuncOrigin {
 						clearBuffSelectLock();
 					} else if (checkBuffCardsVisible() && !checkSkillModalVisible()) {
 						const nextSample = readBuffCardsSample();
-						const swap2 = isBuffCardsSwapped(buffSelectLockSample, nextSample);
+						const swap2 = isBuffCardsSwapped(lockSample, nextSample);
 						if (swap2.swapped && isBuffCardsSettled(curSample, nextSample)) {
-							const elapsed = now() - buffSelectLockStart;
-							d6jueAnalysisLog('buff.lock_early_unlock', {
+							const elapsed = now() - activeBuffLock.start;
+							d6AnalysisLog('buff.lock_early_unlock', {
 								elapsed,
 								avgL1: Number(swap2.avgL1.toFixed(1)),
 								ratio: Number(swap2.ratio30.toFixed(2)),
@@ -1109,64 +2716,65 @@ export class Func323 implements IFuncOrigin {
 		const addWanxiangling = (amount: number, source: string) => {
 			g.d6jueWanxiangling = (g.d6jueWanxiangling || 0) + amount;
 			console.log(`[d6jue-wanxiangling] ${source}+${amount}，当前=${g.d6jueWanxiangling}`);
-			d6jueAnalysisLog('wallet.gain', {
+			d6AnalysisLog('wallet.gain', {
 				amount,
 				source,
 				wallet: g.d6jueWanxiangling || 0,
 				step: g.d6jueStepLeft || 0,
 				lei: g.d6jueLeiLevel || 0,
 				power: g.d6juePowerLevel || 0,
-				island: d6IslandKey,
+				island: getRun().islandKey,
 			});
 		};
-			// 岛屿上下文：每次点击主地图节点时换 key；同一节点的重试沿用同一 key。
+		// 岛屿上下文：每次点击主地图节点时换 key；同一节点的重试沿用同一 key。
 		const beginIsland = (key: string) => {
-			if (key === d6IslandKey) return;
-			d6IslandKey = key;
-			d6IslandGainDone = false;
-			d6IslandBuffGainDone = false;
-			d6PreSkillBuffSample = null;
-			d6UnknownFirstTime = 0;
-			d6UnknownLastTime = 0;
+			const r = getRun();
+			if (key === r.islandKey) return;
+			r.islandKey = key;
+			r.islandGainDone = false;
+			r.islandBuffGainDone = false;
+			r.preSkillBuffSample = null;
+			r.unknownFirstAt = 0;
+			r.unknownLastAt = 0;
 		};
 		const ensureIsland = () => {
-			if (!d6IslandKey) beginIsland(`mid:${g.d6jueStepLeft || 0}`);
+			const r = getRun();
+			if (!r.islandKey) beginIsland(`mid:${g.d6jueStepLeft || 0}`);
+			return r;
 		};
 		// 每座岛 +50 只记一次；source 记录实际到账触发点
 		const addIslandGainOnce = (source: string) => {
-			ensureIsland();
-			if (d6IslandGainDone) return;
-			d6IslandGainDone = true;
+			const r = ensureIsland();
+			if (r.islandGainDone) return;
+			r.islandGainDone = true;
 			addWanxiangling(D6_ISLAND_GAIN, source);
 		};
 		// 每座岛选 buff/舞技 +100 只计一次；混沌精英进入第 2/2 轮时先回退第 1 轮预加，待第 2 轮结算。
 		const addBuffGainOnce = (source: string) => {
-			ensureIsland();
-			if (d6IslandBuffGainDone) return;
-			d6IslandBuffGainDone = true;
+			const r = ensureIsland();
+			if (r.islandBuffGainDone) return;
+			r.islandBuffGainDone = true;
 			addWanxiangling(D6_ISLAND_BUFF_GAIN, source);
 		};
 		// 刷新费用不盲目扣：先挂起，等下一次 OCR 读数校验。
 		const beginPendingRefreshCost = (cost: number, source: string, walletBefore: number) => {
-			d6PendingRefreshCost = cost;
-			d6PendingRefreshSource = source;
-			d6PendingRefreshWalletBefore = walletBefore;
-			d6PendingRefreshTime = now();
+			getRun().pendingCost = { cost, source, walletBefore, at: now() };
 		};
 		// OCR 用于校验/校准每岛固定收益计算：读到值后和计算值比较，差值合理才同步。
 		// 返回 true 表示本次 OCR 已校验通过一笔挂起的刷新扣费（costVerified=1）。
 		const readWanxianglingOcr = (tag: string): boolean => {
+			const r = getRun();
 			// 等待卡面动画期间已经并行跑过 buff OCR，调用方紧接着的那次直接跳过。
 			// 只跳过一次：消费后立刻清零，避免影响下一次刷新的费用校验。
-			// 若当前有待校验的刷新扣费（d6PendingRefreshCost > 0），不跳过也不受 1200ms 节流限制，
+			// 若当前有待校验的刷新扣费（pendingCost != null），不跳过也不受 1200ms 节流限制，
 			// 避免快速 enter/refresh 间隔缩短后漏掉首轮刷新费用校验。
-			if (d6PendingRefreshCost <= 0 && tag === 'buff' && now() < d6BuffWalletOcrSkipUntil) {
-				d6BuffWalletOcrSkipUntil = 0;
+			if (!r.pendingCost && tag === 'buff' && r.buffScreen && now() < r.buffScreen.walletOcrSkipUntil) {
+				r.buffScreen.walletOcrSkipUntil = 0;
 				return false;
 			}
 			const t = now();
-			if (d6PendingRefreshCost <= 0 && t - lastWalletOcrTime < 1200) return false;
-			lastWalletOcrTime = t;
+			if (!r.pendingCost && t - r.lastWalletOcrTime < 1200) return false;
+			r.lastWalletOcrTime = t;
 			try {
 				const helper = thisScript.helperBridge.helper;
 				const readRegion = (x1: number, y1: number, x2: number, y2: number) => {
@@ -1208,31 +2816,30 @@ export class Func323 implements IFuncOrigin {
 				const picked = chosen || first;
 				const value = picked ? picked.value : NaN;
 				const valid = !isNaN(value) && value >= 0 && Math.abs(value - internal) <= D6_WALLET_OCR_DIFF_MAX;
-				const pendingCost = d6PendingRefreshCost;
-				const pendingSource = d6PendingRefreshSource;
-				const pendingBefore = d6PendingRefreshWalletBefore;
+				const pending = r.pendingCost;
+				const pendingCost = pending ? pending.cost : 0;
+				const pendingSource = pending ? pending.source : '';
+				const pendingBefore = pending ? pending.walletBefore : 0;
 				let calc = internal;
 				let costVerified = 0;
 				let costDrop: number | '' = '';
-				if (valid && pendingCost > 0) {
+				if (valid && pending && pendingCost > 0) {
 					costDrop = pendingBefore - value;
 					costVerified = Math.abs(costDrop - pendingCost) <= 20 ? 1 : 0;
 					if (costVerified) calc = Math.max(0, internal - pendingCost);
 					if (pendingSource === 'buff_refresh') {
+						const bs = getBuffScreen();
 						if (costVerified) {
-							d6BuffRefreshFailCount = 0;
+							bs.refreshFailCount = 0;
 						} else if (costDrop <= 0) {
 							// 刷新按钮在余额不足但仍有剩余次数时保持亮蓝色，点击只弹“万相铃不足”不会扣费；
 							// 观测到未扣费立即熔断本屏刷新，防止死循环点击。
-							d6BuffRefreshFailCount++;
+							bs.refreshFailCount++;
 							console.log(`[d6jue-buff] 刷新未扣费(drop=${costDrop}, ocr=${value})，熔断本屏继续刷新`);
 						}
 					}
-					d6PendingRefreshCost = 0;
-					d6PendingRefreshSource = '';
-					d6PendingRefreshWalletBefore = 0;
-					d6PendingRefreshTime = 0;
-					d6jueAnalysisLog('wallet.cost_check', {
+					r.pendingCost = null;
+					d6AnalysisLog('wallet.cost_check', {
 						source: pendingSource,
 						cost: pendingCost,
 						before: pendingBefore,
@@ -1243,13 +2850,10 @@ export class Func323 implements IFuncOrigin {
 						step: g.d6jueStepLeft || 0,
 					});
 					console.log(`[d6jue-wallet] ${pendingSource}费用校验: 预期-${pendingCost} 实际-${costDrop} ${costVerified ? '✓' : '✗'}`);
-				} else if (!valid && pendingCost > 0 && now() - d6PendingRefreshTime > 8000) {
+				} else if (!valid && pending && pendingCost > 0 && now() - pending.at > 8000) {
 					// 刷新后要等卡面稳定（buff 最长约 4s），再留给下一轮 OCR；超时放宽到 8s
-					d6PendingRefreshCost = 0;
-					d6PendingRefreshSource = '';
-					d6PendingRefreshWalletBefore = 0;
-					d6PendingRefreshTime = 0;
-					d6jueAnalysisLog('wallet.cost_check', {
+					r.pendingCost = null;
+					d6AnalysisLog('wallet.cost_check', {
 						source: pendingSource,
 						cost: pendingCost,
 						before: pendingBefore,
@@ -1268,7 +2872,7 @@ export class Func323 implements IFuncOrigin {
 					if (value !== calc) {
 						walletAfter = value;
 						synced = 1;
-						d6jueAnalysisLog('wallet.sync', {
+						d6AnalysisLog('wallet.sync', {
 							tag,
 							from: calc,
 							to: value,
@@ -1281,7 +2885,7 @@ export class Func323 implements IFuncOrigin {
 					}
 					if (walletAfter !== internal) g.d6jueWanxiangling = walletAfter;
 				}
-				d6jueAnalysisLog('wallet.ocr', {
+				d6AnalysisLog('wallet.ocr', {
 					tag,
 					ocr: valid ? value : '?',
 					text: picked ? picked.text : allText.join('|'),
@@ -1303,12 +2907,7 @@ export class Func323 implements IFuncOrigin {
 		};
 		// 离开当前 buff 界面/换下一组卡时重置入场与刷新计数
 		const resetBuffScreenState = () => {
-			d6BuffScreenSettled = false;
-			d6BuffRefreshCount = 0;
-			d6BuffRefreshFailCount = 0;
-			d6BuffLastRefreshTime = 0;
-			d6BuffScreenLastSeen = 0;
-			d6BuffWalletOcrSkipUntil = 0;
+			if (g.d6jueRun) g.d6jueRun.buffScreen = null;
 		};
 
 		/**
@@ -1374,7 +2973,7 @@ export class Func323 implements IFuncOrigin {
 					}
 					// 新旧三张卡配色较接近时，avgL1/ratio30 可能未达换卡阈值；
 					// 若 OCR 已确认本次刷新真实扣费且已过正常换卡动画时长，结合 hash 变化 + 相邻帧稳定提前早退，
-					// 避免白等满 2500ms 并防止误触发 d6BuffRefreshFailCount++ 熔断本屏剩余刷新。
+					// 避免白等满 2500ms 并防止误触发 refreshFailCount++ 熔断本屏剩余刷新。
 					if (
 						costVerified
 							&& now() - t0 >= D6_BUFF_REFRESH_OCR_SETTLE_MS
@@ -1397,20 +2996,21 @@ export class Func323 implements IFuncOrigin {
 					// 刷新后卡面 2.5s 仍无变化且未确认扣费（如余额不足/按钮无效），熔断本屏继续刷新；
 					// 若 OCR 已确认本次扣费，不误熔断剩余刷新次数。
 					if (!costVerified) {
-						d6BuffRefreshFailCount++;
+						getBuffScreen().refreshFailCount++;
 					}
 				}
 			}
+			const bs = getBuffScreen();
 			const waited = now() - t0;
-			perfLog('buff.wait', waited, `reason=${reason} changed=${changed ? 1 : 0} ocrEarly=${ocrEarly ? 1 : 0} timeout=${timeout ? 1 : 0} refresh=${d6BuffRefreshCount}`, true);
-			d6jueAnalysisLog('buff.wait', {
+			perfLog('buff.wait', waited, `reason=${reason} changed=${changed ? 1 : 0} ocrEarly=${ocrEarly ? 1 : 0} timeout=${timeout ? 1 : 0} refresh=${bs.refreshCount}`, true);
+			d6AnalysisLog('buff.wait', {
 				reason,
 				waited,
 				changed: changed ? 1 : 0,
 				ocrEarly: ocrEarly ? 1 : 0,
 				timeout: timeout ? 1 : 0,
 				hash,
-				refresh: d6BuffRefreshCount,
+				refresh: bs.refreshCount,
 				lei: g.d6jueLeiLevel || 0,
 				power: g.d6juePowerLevel || 0,
 				wallet: g.d6jueWanxiangling || 0,
@@ -1425,12 +3025,13 @@ export class Func323 implements IFuncOrigin {
 			// 点击前采样卡面：刷新后按 L1 差异确认换卡 + 稳定早退
 			const prevSample = readBuffCardsSample();
 			const prevHash = prevSample ? prevSample.hash : '';
-			d6BuffRefreshCount++;
-			d6BuffLastRefreshTime = now();
+			const bs = getBuffScreen();
+			bs.refreshCount++;
+			bs.lastRefreshAt = now();
 			// 费用挂起和日志都放在点击前：日志时间≈真实点击时间，便于和视频对齐
 			beginPendingRefreshCost(D6_BUFF_REFRESH_COST, 'buff_refresh', before);
 			console.log(`[d6jue-lei] 刷新buff -${D6_BUFF_REFRESH_COST}，当前计算余额=${g.d6jueWanxiangling}（等OCR校验）`);
-			d6jueAnalysisLog('buff.refresh', {
+			d6AnalysisLog('buff.refresh', {
 				cost: D6_BUFF_REFRESH_COST,
 				walletBefore: before,
 				wallet: g.d6jueWanxiangling || 0,
@@ -1438,7 +3039,7 @@ export class Func323 implements IFuncOrigin {
 				lei: g.d6jueLeiLevel || 0,
 				power: g.d6juePowerLevel || 0,
 				step: g.d6jueStepLeft || 0,
-				refresh: d6BuffRefreshCount,
+				refresh: bs.refreshCount,
 				prevHash,
 			});
 			thisScript.regionClick(thisScript.helperBridge.regionClickTrans([
@@ -1450,16 +3051,17 @@ export class Func323 implements IFuncOrigin {
 				// 点击后游戏钱包约 0.3s 才刷新；先等一小段再 OCR，避免读到扣费前的值。
 				sleep(350);
 				const verified = readWanxianglingOcr('buff');
-				d6BuffWalletOcrSkipUntil = now() + 3000;
+				getBuffScreen().walletOcrSkipUntil = now() + 3000;
 				return verified;
 			});
 			// 换卡稳定后保持 settled=true，下一轮不再重复 enter 等待。
-			d6BuffScreenSettled = true;
-			d6BuffScreenLastSeen = now();
+			const bsAfter = getBuffScreen();
+			bsAfter.settled = true;
+			bsAfter.lastSeenAt = now();
 		};
 
 		// 只提示一次缺失的图标配置
-		if (!buffPatternWarned) {
+		if (!getRun().buffPatternWarned) {
 			const missing = D6_KNOWN_BUFF_NAMES.filter(name => {
 				if (name.includes('轰雷')) return false;
 				const conf = thisScript.multiFindColors[buffColorKey(name)];
@@ -1468,7 +3070,7 @@ export class Func323 implements IFuncOrigin {
 			if (missing.length > 0) {
 				console.log(`[d6jue-buff] 缺少图标取色: ${missing.join('、')}；未识别的卡仍可能被选中`);
 			}
-			buffPatternWarned = true;
+			getRun().buffPatternWarned = true;
 		}
 
 		const buffButtons = [
@@ -1517,14 +3119,15 @@ export class Func323 implements IFuncOrigin {
 			if (debugMode && dt >= 100) {
 				perfLog('buff.scan', dt, `findMultiColor=${scans} cards=${cards.map(c => c.name || '?').join(',')}`, true);
 			}
-			d6jueAnalysisLog('buff.scan', {
+			const bsScan = getRun().buffScreen;
+			d6AnalysisLog('buff.scan', {
 				cards: cards.map(c => c.name || '?').join('/'),
 				lei: g.d6jueLeiLevel || 0,
 				power: g.d6juePowerLevel || 0,
 				wallet: g.d6jueWanxiangling || 0,
 				step: g.d6jueStepLeft || 0,
-				refresh: d6BuffRefreshCount,
-				sinceRefresh: d6BuffLastRefreshTime ? now() - d6BuffLastRefreshTime : -1,
+				refresh: bsScan ? bsScan.refreshCount : 0,
+				sinceRefresh: bsScan && bsScan.lastRefreshAt ? now() - bsScan.lastRefreshAt : -1,
 			});
 			return cards;
 		};
@@ -1537,11 +3140,12 @@ export class Func323 implements IFuncOrigin {
 			}
 			const button = buffButtons[index];
 			if (!button) return false;
+			const r = getRun();
 			// 锁从真实点击时刻开始计，不能等 regionClick 内部的 500ms 点击后 sleep 结束；
 			// 附带点击前卡面采样，便于混沌精英换出第二组卡后提前解锁。
 			const pickSample = readBuffCardsSample();
-			d6PreSkillBuffSample = null;
-			d6BuffLastPickTime = now();
+			r.preSkillBuffSample = null;
+			r.buffLastPickAt = now();
 			lockBuffSelect(D6_BUFF_SELECT_LOCK_MS, pickSample);
 			thisScript.regionClick(thisScript.helperBridge.regionClickTrans([
 				[left, 1280, 720, button[0], button[1], button[2], button[3], 500],
@@ -1554,13 +3158,13 @@ export class Func323 implements IFuncOrigin {
 				g.d6jueLeiLevel = (g.d6jueLeiLevel || 0) + 1;
 			}
 			console.log(`[d6jue-buff] 选择buff: ${name || '未知'}，位置=${index + 1}`);
-			d6jueAnalysisLog('buff.pick', {
+			d6AnalysisLog('buff.pick', {
 				name: name || 'unknown',
 				pos: index + 1,
 				lei: g.d6jueLeiLevel || 0,
 				power: g.d6juePowerLevel || 0,
 				wallet: g.d6jueWanxiangling || 0,
-				island: d6IslandKey,
+				island: r.islandKey,
 				step: g.d6jueStepLeft || 0,
 			});
 			return true;
@@ -1569,14 +3173,15 @@ export class Func323 implements IFuncOrigin {
 		const selectLei = (): boolean => {
 			if ((g.d6jueLeiLevel || 0) >= 3) return false;
 			const lei = thisScript.findMultiColor('六道觉_六道轰雷');
-			d6jueAnalysisLog('buff.lei_check', {
+			const bsLei = getRun().buffScreen;
+			d6AnalysisLog('buff.lei_check', {
 				found: !!lei,
 				lei: g.d6jueLeiLevel || 0,
 				power: g.d6juePowerLevel || 0,
 				wallet: g.d6jueWanxiangling || 0,
 				step: g.d6jueStepLeft || 0,
-				refresh: d6BuffRefreshCount,
-				sinceRefresh: d6BuffLastRefreshTime ? now() - d6BuffLastRefreshTime : -1,
+				refresh: bsLei ? bsLei.refreshCount : 0,
+				sinceRefresh: bsLei && bsLei.lastRefreshAt ? now() - bsLei.lastRefreshAt : -1,
 			});
 			if (!lei) return false;
 			return clickBuffCard(cardIndexByX(lei.x), '六道轰雷');
@@ -1587,11 +3192,12 @@ export class Func323 implements IFuncOrigin {
 			if (buffSelectLocked()) return true;
 			const button = buffButtons[index];
 			if (!button) return false;
+			const r = getRun();
 			// 锁从真实点击时刻开始计，不能等 regionClick 内部的 500ms 点击后 sleep 结束；
 			// 附带点击前卡面采样，便于混沌精英换出第二组卡后提前解锁。
 			const pickSample = readBuffCardsSample();
-			d6PreSkillBuffSample = null;
-			d6BuffLastPickTime = now();
+			r.preSkillBuffSample = null;
+			r.buffLastPickAt = now();
 			lockBuffSelect(D6_BUFF_SELECT_LOCK_MS, pickSample);
 			thisScript.regionClick(thisScript.helperBridge.regionClickTrans([
 				[left, 1280, 720, button[0], button[1], button[2], button[3], 500],
@@ -1600,14 +3206,14 @@ export class Func323 implements IFuncOrigin {
 			addBuffGainOnce(`死局选buff:${name || '未知'}`);
 			g.d6jueCantClear = true;
 			console.log(`[d6jue-buff] 死局强制选择 ${name || '未知'}（位置=${index + 1}），标记无法通关=T`);
-			d6jueAnalysisLog('buff.force', {
+			d6AnalysisLog('buff.force', {
 				name: name || 'unknown',
 				pos: index + 1,
 				step: g.d6jueStepLeft || 0,
 				lei: g.d6jueLeiLevel || 0,
 				power: g.d6juePowerLevel || 0,
 				wallet: g.d6jueWanxiangling || 0,
-				island: d6IslandKey,
+				island: r.islandKey,
 			});
 			return true;
 		};
@@ -1646,20 +3252,22 @@ export class Func323 implements IFuncOrigin {
 		// 不再使用会绕过新帧校验的纯时间 TTL 缓存；像素变化时才解包并运行 analyzeD6Map。
 		const readMapState = () => {
 			const t0 = now();
-			const readIndex = mapReadCount++;
-			lastMapHash = '';
+			const r = getRun();
+			const isFirstRead = !r.hasReadMap;
+			r.hasReadMap = true;
+			r.lastMapHash = '';
 			try {
 				const helper = thisScript.helperBridge.helper;
 				const region = D6_MINIMAP_DEV_REGION;
 				const sr = helper.GetPoint(region.x0, region.y0, right);
 				const er = helper.GetPoint(region.x1, region.y1, right);
 				if (sr.x >= er.x || sr.y >= er.y) {
-					if (readIndex === 0) console.log('[d6jue-map] first read: invalid region');
+					if (isFirstRead) console.log('[d6jue-map] first read: invalid region');
 					return null;
 				}
 				const bitmap = helper.GetBitmap(sr.x, sr.y, er.x, er.y);
 				if (!bitmap) {
-					if (readIndex === 0) console.log('[d6jue-map] first read: null bitmap');
+					if (isFirstRead) console.log('[d6jue-map] first read: null bitmap');
 					return null;
 				}
 				const t1 = now();
@@ -1667,10 +3275,10 @@ export class Func323 implements IFuncOrigin {
 					const sample = d6BitmapSample(bitmap, 12, 12);
 					const hash = sample ? sample.hash : '';
 					const tHash = now();
-					if (hash && mapStateCache && mapStateCache.hash === hash) {
-						lastMapHash = hash;
-						perfLog('map.cache', tHash - t0, `first=${readIndex === 0 ? 1 : 0} bitmap=${t1 - t0} hash=${tHash - t1} nodes=${mapStateCache.state ? mapStateCache.state.nodes.length : 0}`, true);
-						return mapStateCache.state;
+					if (hash && r.mapCache && r.mapCache.hash === hash) {
+						r.lastMapHash = hash;
+						perfLog('map.cache', tHash - t0, `first=${isFirstRead ? 1 : 0} bitmap=${t1 - t0} hash=${tHash - t1} nodes=${r.mapCache.state ? r.mapCache.state.nodes.length : 0}`, true);
+						return r.mapCache.state;
 					}
 					const image = bitmapToImageData(bitmap);
 					const t2 = now();
@@ -1684,7 +3292,7 @@ export class Func323 implements IFuncOrigin {
 							const detail = state.reachable
 								.map(n => `${d6MapColName(n.col)}${n.type}@${n.x},${n.y}:${n.score.toFixed(2)}`)
 								.join('|');
-							d6jueAnalysisLog('map.type_conflict', {
+							d6AnalysisLog('map.type_conflict', {
 								nodes: detail,
 								pin: state.pin ? `${state.pin.x},${state.pin.y}` : '',
 							});
@@ -1695,7 +3303,7 @@ export class Func323 implements IFuncOrigin {
 									if (dir) {
 										const shotPath = `${dir.getAbsolutePath()}/d6jue_conflict_${now()}.png`;
 										images.save(shot, shotPath);
-										d6jueAnalysisLog('map.type_conflict_shot', { path: shotPath });
+										d6AnalysisLog('map.type_conflict_shot', { path: shotPath });
 									}
 									// 截图是整屏 bitmap，保存后必须回收，避免反复冲突时堆内存
 									try {
@@ -1709,10 +3317,10 @@ export class Func323 implements IFuncOrigin {
 							}
 						}
 					}
-					mapStateCache = { hash, state };
-					lastMapHash = hash;
+					r.mapCache = { hash, state };
+					r.lastMapHash = hash;
 					const t3 = now();
-					perfLog('map.read', t3 - t0, `first=${readIndex === 0 ? 1 : 0} bitmap=${t1 - t0} pixels=${t2 - tHash} analyze=${t3 - t2} nodes=${state ? state.nodes.length : 0}`, true);
+					perfLog('map.read', t3 - t0, `first=${isFirstRead ? 1 : 0} bitmap=${t1 - t0} pixels=${t2 - tHash} analyze=${t3 - t2} nodes=${state ? state.nodes.length : 0}`, true);
 					return state;
 				} finally {
 					try {
@@ -1733,8 +3341,9 @@ export class Func323 implements IFuncOrigin {
 		// pending 期间持续重读，用于确认计数器是否已经下降。
 		const readStepCounter = (rowKey: string, pending: boolean): { result: D6StepCounterResult | null; exhausted: boolean } => {
 			const t = now();
-			if (!stepCounterRead || stepCounterRead.rowKey !== rowKey) {
-				stepCounterRead = {
+			const r = getRun();
+			if (!r.stepCounterRead || r.stepCounterRead.rowKey !== rowKey) {
+				r.stepCounterRead = {
 					rowKey,
 					result: null,
 					attempts: 0,
@@ -1748,7 +3357,7 @@ export class Func323 implements IFuncOrigin {
 					pendingTimeoutLogged: false,
 				};
 			}
-			const state = stepCounterRead;
+			const state = r.stepCounterRead;
 			if (!pending && state.result) return { result: state.result, exhausted: true };
 
 			const maxAttempts = pending ? 8 : 3;
@@ -1763,7 +3372,7 @@ export class Func323 implements IFuncOrigin {
 					// 不是识别失败。单独记事件，避免污染 map.counter_miss 统计。
 					if (pending && !state.pendingTimeoutLogged) {
 						state.pendingTimeoutLogged = true;
-						d6jueAnalysisLog('map.counter_pending_timeout', {
+						d6AnalysisLog('map.counter_pending_timeout', {
 							prev: g.d6jueStepLeft || 0,
 							row: state.rowKey,
 							attempts: state.attempts,
@@ -1774,7 +3383,7 @@ export class Func323 implements IFuncOrigin {
 					}
 				} else if (!state.missLogged) {
 					state.missLogged = true;
-					d6jueAnalysisLog('map.counter_miss', {
+					d6AnalysisLog('map.counter_miss', {
 						prev: g.d6jueStepLeft || 0,
 						row: state.rowKey,
 						attempts: state.attempts,
@@ -1823,7 +3432,7 @@ export class Func323 implements IFuncOrigin {
 				state.exhausted = true;
 				if (!state.missLogged) {
 					state.missLogged = true;
-					d6jueAnalysisLog('map.counter_miss', {
+					d6AnalysisLog('map.counter_miss', {
 						prev: g.d6jueStepLeft || 0,
 						row: state.rowKey,
 						attempts: state.attempts,
@@ -1836,12 +3445,13 @@ export class Func323 implements IFuncOrigin {
 		// 回合数字读数只做校验/恢复：成功/校准/拒绝/等待分别记录，便于离线分析。
 		const logStepCounterRead = (update: D6StepCounterUpdate, result: D6StepCounterResult): void => {
 			const pending = update.reason.indexOf('pending') !== -1 || update.reason === 'counter_drop';
+			const scr = getRun().stepCounterRead;
 			if (update.accepted) {
-				if (update.leftAfter === update.leftBefore && stepCounterRead && stepCounterRead.matchLogged) {
+				if (update.leftAfter === update.leftBefore && scr && scr.matchLogged) {
 					return;
 				}
-				if (stepCounterRead) stepCounterRead.matchLogged = true;
-				d6jueAnalysisLog('map.counter', {
+				if (scr) scr.matchLogged = true;
+				d6AnalysisLog('map.counter', {
 					value: result.value,
 					stepLeft: update.leftAfter,
 					prev: update.leftBefore,
@@ -1852,7 +3462,7 @@ export class Func323 implements IFuncOrigin {
 					reason: update.reason,
 				});
 				if (update.leftAfter !== update.leftBefore) {
-					d6jueAnalysisLog('step.calibrate', {
+					d6AnalysisLog('step.calibrate', {
 						from: update.leftBefore,
 						to: update.leftAfter,
 						delta: update.leftAfter - update.leftBefore,
@@ -1868,7 +3478,7 @@ export class Func323 implements IFuncOrigin {
 				return;
 			}
 			if (update.reason === 'bloom_conflict') {
-				d6jueAnalysisLog('step.alert', {
+				d6AnalysisLog('step.alert', {
 					kind: 'bloom_conflict',
 					counter: result.value,
 					step: update.stepNo,
@@ -1884,9 +3494,9 @@ export class Func323 implements IFuncOrigin {
 				|| update.reason === 'low_confidence'
 				|| update.reason === 'invalid'
 			) {
-				if (stepCounterRead && !stepCounterRead.rejectLogged) {
-					stepCounterRead.rejectLogged = true;
-					d6jueAnalysisLog('map.counter_reject', {
+				if (scr && !scr.rejectLogged) {
+					scr.rejectLogged = true;
+					d6AnalysisLog('map.counter_reject', {
 						value: result.value,
 						next: result.value + 1,
 						prev: update.leftBefore,
@@ -1899,13 +3509,13 @@ export class Func323 implements IFuncOrigin {
 			}
 			if (update.reason === 'lower_wait' || update.reason === 'resume_wait' || update.reason === 'restart_wait') {
 				// 下一次必须真实重读，而不是把同一次缓存读数当成“第二次确认”。
-				if (stepCounterRead) {
-					stepCounterRead.result = null;
-					stepCounterRead.exhausted = false;
+				if (scr) {
+					scr.result = null;
+					scr.exhausted = false;
 				}
-				if (stepCounterRead && !stepCounterRead.waitLogged) {
-					stepCounterRead.waitLogged = true;
-					d6jueAnalysisLog('map.counter_wait', {
+				if (scr && !scr.waitLogged) {
+					scr.waitLogged = true;
+					d6AnalysisLog('map.counter_wait', {
 						value: result.value,
 						next: result.value + 1,
 						prev: update.leftBefore,
@@ -1915,10 +3525,10 @@ export class Func323 implements IFuncOrigin {
 					});
 				}
 			}
-			if (update.reason === 'counter_drop_wait' && !update.committed && stepCounterRead) {
+			if (update.reason === 'counter_drop_wait' && !update.committed && scr) {
 				// 单次下降还不算数，强制下一次真实重读。
-				stepCounterRead.result = null;
-				stepCounterRead.exhausted = false;
+				scr.result = null;
+				scr.exhausted = false;
 			}
 		};
 
@@ -1932,15 +3542,14 @@ export class Func323 implements IFuncOrigin {
 		// 确认一次唤息扣款。只有签名已经离开点击前的行才允许扣；
 		// stable/before_click 两种触发方式最终都走这里，保证一次点击只扣一次。
 		const confirmHuanxiDeduction = (sig: string, how: string): boolean => {
-			if (!d6HuanxiPending || !sig || sig === d6HuanxiPendingSig) return false;
-			d6HuanxiPending = false;
-			d6HuanxiCandidateSig = '';
-			d6HuanxiCandidateTime = 0;
+			const r = getRun();
+			if (!r.huanxi || !sig || sig === r.huanxi.beforeSig) return false;
+			const elapsed = now() - r.huanxi.at;
+			r.huanxi = null;
 			const before = g.d6jueWanxiangling || 0;
-			const elapsed = now() - d6HuanxiPendingTime;
 			g.d6jueWanxiangling = Math.max(0, before - D6_HUANXI_COST);
 			console.log(`[d6jue-map] 唤息已刷新地图(${how})，扣${D6_HUANXI_COST}，当前计算余额=${g.d6jueWanxiangling}`);
-			d6jueAnalysisLog('map.huanxi_confirm', {
+			d6AnalysisLog('map.huanxi_confirm', {
 				cost: D6_HUANXI_COST,
 				walletBefore: before,
 				walletAfter: g.d6jueWanxiangling || 0,
@@ -1953,7 +3562,8 @@ export class Func323 implements IFuncOrigin {
 
 		// 唤息统一入口：点按钮，费用等地图刷新确认后再扣
 		const clickHuanxi = (reason: string, time: number, mapSig: string): boolean => {
-			if (d6HuanxiPending) {
+			const r = getRun();
+			if (r.huanxi) {
 				// 确认超时由 handleMapNodes 统一处理；确认期间不再点第二次，
 				// 否则换图动画里重复点击会重复扣费。
 				console.log('[d6jue-map] 上一次唤息还在确认中');
@@ -1968,11 +3578,14 @@ export class Func323 implements IFuncOrigin {
 			]));
 			g.d6jueMapClickTime = time;
 			const before = g.d6jueWanxiangling || 0;
-			d6HuanxiPending = true;
-			d6HuanxiPendingTime = now();
-			d6HuanxiPendingSig = mapSig;
-			d6HuanxiUsedSeq = getStepTracker().islandSeq;
-			d6LastShopExitTime = 0;
+			r.huanxi = {
+				at: now(),
+				beforeSig: mapSig,
+				candidateSig: '',
+				candidateAt: 0,
+			};
+			r.huanxiUsedSeq = getStepTracker().islandSeq;
+			r.mapClickUnlockAt = 0;
 			// 点唤息后约 200~350ms 弹出确认框：本轮直接短轮询确认，省掉回主循环等 func 2 的 ~0.7s。
 			for (let confirmTry = 0; confirmTry < 4; confirmTry++) {
 				thisScript.keepScreen();
@@ -1980,7 +3593,7 @@ export class Func323 implements IFuncOrigin {
 				if (confirmTry < 3) sleep(100);
 			}
 			console.log(`[d6jue-map] ${reason}，唤息-${D6_HUANXI_COST}（等待地图刷新确认，当前=${before}）`);
-			d6jueAnalysisLog('map.huanxi', {
+			d6AnalysisLog('map.huanxi', {
 				reason,
 				step: g.d6jueStepLeft || 0,
 				walletBefore: before,
@@ -2000,20 +3613,19 @@ export class Func323 implements IFuncOrigin {
 		const handleMapNodes = (doClick: boolean, initialHuanxiBright = false): boolean => {
 			let time = now();
 			let huanxiBright = initialHuanxiBright;
+			const r = getRun();
 			// 平时 700ms 轮询即可；唤息确认期间缩短到 250ms，让新行更早被看到。
 			// 未变化帧会命中地图帧哈希缓存（约 1~2ms），不会每次都跑完整 NCC。
-			const minPollGap = d6HuanxiPending ? 250 : 700;
+			const minPollGap = r.huanxi ? 250 : 700;
 			if (time - (g.d6jueMapLogTime || 0) < minPollGap) return false;
 			g.d6jueMapLogTime = time;
 			// 唤息确认超时兜底：地图一直没刷新就不扣 300，避免卡住后续唤息。
 			// 6s 覆盖换图动画；超时后候选签名一并清空，下一次唤息重新计时。
-			if (d6HuanxiPending && now() - d6HuanxiPendingTime > D6_HUANXI_TIMEOUT_MS) {
-				const elapsed = now() - d6HuanxiPendingTime;
-				d6HuanxiPending = false;
-				d6HuanxiCandidateSig = '';
-				d6HuanxiCandidateTime = 0;
+			if (r.huanxi && now() - r.huanxi.at > D6_HUANXI_TIMEOUT_MS) {
+				const elapsed = now() - r.huanxi.at;
+				r.huanxi = null;
 				console.log('[d6jue-map] 唤息点击后地图未变化，不扣300');
-				d6jueAnalysisLog('map.huanxi_unverified', {
+				d6AnalysisLog('map.huanxi_unverified', {
 					cost: D6_HUANXI_COST,
 					reason: 'no_state_change',
 					step: g.d6jueStepLeft || 0,
@@ -2021,27 +3633,21 @@ export class Func323 implements IFuncOrigin {
 				});
 			}
 
-			// 开局选完初始技能后首次进图也有镜头缩放动画：以首次见到地图唤息的时刻为起点复用进图保护。
-			if (d6OpeningMapIntroPending) {
-				d6OpeningMapIntroPending = false;
-				d6LastRewardDismissTime = now();
-			}
-			// 战后「获得奖励」/开局首次进图保护：淡入前 0.65s 先短等再首读，避开淡入帧 unknown。
-			const postRewardAge0 = d6LastRewardDismissTime > 0 ? now() - d6LastRewardDismissTime : -1;
-			const inPostReward = postRewardAge0 >= 0 && postRewardAge0 < D6_POST_REWARD_WINDOW_MS;
-			if (!inPostReward && d6LastRewardDismissTime > 0) {
-				d6LastRewardDismissTime = 0;
-			}
-			if (inPostReward && postRewardAge0 < D6_POST_REWARD_MAP_READ_MIN_MS) {
-				sleep(D6_POST_REWARD_MAP_READ_MIN_MS - postRewardAge0);
-				thisScript.keepScreen();
-				const stillDarkPre = oper([OP.HUANXI_DARK], '六道觉_唤息_暗');
-				const stillBrightPre = !stillDarkPre && oper([OP.HUANXI_BRIGHT], '六道觉_唤息_亮');
-				if (!stillDarkPre && !stillBrightPre) {
-					g.d6jueMapLogTime = 0;
-					return false;
+			// 战后「获得奖励」/开局选完初始技能进图保护：淡入期先短等再首读，避开淡入帧 unknown。
+			if (r.mapReadUnlockAt > 0) {
+				const readRemain = r.mapReadUnlockAt - now();
+				r.mapReadUnlockAt = 0;
+				if (readRemain > 0 && readRemain <= D6_POST_REWARD_MAP_READ_MIN_MS) {
+					sleep(readRemain);
+					thisScript.keepScreen();
+					const stillDarkPre = oper([OP.HUANXI_DARK], '六道觉_唤息_暗');
+					const stillBrightPre = !stillDarkPre && oper([OP.HUANXI_BRIGHT], '六道觉_唤息_亮');
+					if (!stillDarkPre && !stillBrightPre) {
+						g.d6jueMapLogTime = 0;
+						return false;
+					}
+					huanxiBright = stillBrightPre;
 				}
-				huanxiBright = stillBrightPre;
 			}
 
 			// 最多在同轮内做 1 次“短等待 + 真实跨帧重读”复核：
@@ -2059,7 +3665,7 @@ export class Func323 implements IFuncOrigin {
 						time,
 						rowKey: '',
 						valid: false,
-						mapHash: lastMapHash,
+						mapHash: r.lastMapHash,
 					});
 					syncStepState();
 					return false;
@@ -2075,7 +3681,7 @@ export class Func323 implements IFuncOrigin {
 						}
 					}
 					if (remapped) {
-						d6jueAnalysisLog('map.bloom_remap', {
+						d6AnalysisLog('map.bloom_remap', {
 							step: g.d6jueStepLeft || 0,
 							nodes: state.reachable.map(n => n.type).join('/'),
 						});
@@ -2098,18 +3704,18 @@ export class Func323 implements IFuncOrigin {
 				// 唤息确认：新行必须是有效行（无 unknown/冲突、1~4 个可达节点），
 				// 且签名连续稳定 D6_HUANXI_CONFIRM_STABLE_MS 才扣款。
 				// 过渡帧/识别不完整的帧不推进候选，避免换图动画中间帧被当成新行。
-				if (d6HuanxiPending) {
-					if (huanxiSig === d6HuanxiPendingSig) {
+				if (r.huanxi) {
+					if (huanxiSig === r.huanxi.beforeSig) {
 						// 还是点击前那一行：中间帧回跳/点击未生效，候选作废
-						d6HuanxiCandidateSig = '';
-						d6HuanxiCandidateTime = 0;
+						r.huanxi.candidateSig = '';
+						r.huanxi.candidateAt = 0;
 					} else if (!rowValid) {
-						d6HuanxiCandidateSig = '';
-						d6HuanxiCandidateTime = 0;
-					} else if (huanxiSig !== d6HuanxiCandidateSig) {
-						d6HuanxiCandidateSig = huanxiSig;
-						d6HuanxiCandidateTime = now();
-					} else if (now() - d6HuanxiCandidateTime >= D6_HUANXI_CONFIRM_STABLE_MS) {
+						r.huanxi.candidateSig = '';
+						r.huanxi.candidateAt = 0;
+					} else if (huanxiSig !== r.huanxi.candidateSig) {
+						r.huanxi.candidateSig = huanxiSig;
+						r.huanxi.candidateAt = now();
+					} else if (now() - r.huanxi.candidateAt >= D6_HUANXI_CONFIRM_STABLE_MS) {
 						confirmHuanxiDeduction(huanxiSig, 'stable');
 					}
 				}
@@ -2120,13 +3726,13 @@ export class Func323 implements IFuncOrigin {
 				if (rowValid && getStepTracker().left <= 0 && getStepTracker().phase === 'map') {
 					getStepTracker().reset(D6_TOTAL_STEPS, false, afterRead);
 					syncStepState();
-					d6jueAnalysisLog('step.init', { left: D6_TOTAL_STEPS, mode: 'map_after_zero' });
+					d6AnalysisLog('step.init', { left: D6_TOTAL_STEPS, mode: 'map_after_zero' });
 				}
 				const mapUpdate = getStepTracker().observeMap({
 					time: afterRead,
 					rowKey: rowValid ? rowKey : '',
 					valid: rowValid,
-					mapHash: lastMapHash,
+					mapHash: r.lastMapHash,
 					bloom,
 				});
 				syncStepState();
@@ -2136,14 +3742,14 @@ export class Func323 implements IFuncOrigin {
 				let weakReverted = false;
 				if (mapUpdate.confirmed && mapUpdate.reason === 'weak_row') {
 					// weak 行已经稳定，强制做一次新的计数器读取，不能沿用 pending 期间耗尽的缓存。
-					stepCounterRead = null;
+					r.stepCounterRead = null;
 					const weakRead = readStepCounter(rowKey, false);
 					if (weakRead.result && weakRead.result.confidence >= 0.8) {
 						const weakCounterLeft = weakRead.result.value + 1;
 						if (weakCounterLeft >= mapUpdate.leftBefore && getStepTracker().revertLastWeakStep()) {
 							weakReverted = true;
 							syncStepState();
-							d6jueAnalysisLog('step.revert_weak', {
+							d6AnalysisLog('step.revert_weak', {
 								leftBefore: mapUpdate.leftBefore,
 								left: getStepTracker().left,
 								step: getStepTracker().stepNo,
@@ -2154,7 +3760,7 @@ export class Func323 implements IFuncOrigin {
 								elapsed: mapUpdate.elapsed,
 								nodes: state.reachable.map(n => n.type).join('/'),
 							});
-							d6jueAnalysisLog('map.step_retry', {
+							d6AnalysisLog('map.step_retry', {
 								left: getStepTracker().left,
 								step: getStepTracker().stepNo,
 								seq: getStepTracker().islandSeq,
@@ -2164,7 +3770,7 @@ export class Func323 implements IFuncOrigin {
 							});
 						}
 					} else {
-						d6jueAnalysisLog('step.alert', {
+						d6AnalysisLog('step.alert', {
 							kind: 'weak_row_unverified',
 							step: mapUpdate.stepNo,
 							left: mapUpdate.left,
@@ -2174,7 +3780,7 @@ export class Func323 implements IFuncOrigin {
 				}
 
 				if (mapUpdate.alerts.length > 0 && !weakReverted) {
-					d6jueAnalysisLog('step.alert', {
+					d6AnalysisLog('step.alert', {
 						kind: mapUpdate.alerts.join(','),
 						step: mapUpdate.stepNo,
 						left: mapUpdate.left,
@@ -2183,8 +3789,8 @@ export class Func323 implements IFuncOrigin {
 				}
 				if (mapUpdate.confirmed && !weakReverted) {
 					// 新行确认后强制重新读一次计数器，避免把 pending 期间读到的旧值缓存到新行。
-					stepCounterRead = null;
-					d6jueAnalysisLog('map.step_confirm', {
+					r.stepCounterRead = null;
+					d6AnalysisLog('map.step_confirm', {
 						left: mapUpdate.left,
 						leftBefore: mapUpdate.leftBefore,
 						step: mapUpdate.stepNo,
@@ -2198,7 +3804,7 @@ export class Func323 implements IFuncOrigin {
 				}
 				retriedClick = mapUpdate.retry || weakReverted;
 				if (mapUpdate.retry) {
-					d6jueAnalysisLog('map.step_retry', {
+					d6AnalysisLog('map.step_retry', {
 						left: mapUpdate.left,
 						step: mapUpdate.stepNo,
 						seq: mapUpdate.islandSeq,
@@ -2206,30 +3812,30 @@ export class Func323 implements IFuncOrigin {
 						gap: mapUpdate.elapsed,
 					});
 					console.log('[d6jue-map] 点击未确认推进，重试同一行');
-					stepCounterRead = null;
+					r.stepCounterRead = null;
 				}
 
 				if (unknownNodes.length > 0) {
 					// 主动唤息换图动画过渡帧常出现短暂 unknown，期间静默跳过等待下一帧，不弹 toast/写告警。
-					if (d6HuanxiPending) {
-						d6UnknownFirstTime = 0;
-						d6UnknownLastTime = 0;
+					if (r.huanxi) {
+						r.unknownFirstAt = 0;
+						r.unknownLastAt = 0;
 						return false;
 					}
 					const unknownNow = now();
-					if (d6UnknownFirstTime === 0 || unknownNow - d6UnknownLastTime > D6_UNKNOWN_CONT_GAP_MS) {
-						d6UnknownFirstTime = unknownNow;
-						unknownMapNotified = false;
+					if (r.unknownFirstAt === 0 || unknownNow - r.unknownLastAt > D6_UNKNOWN_CONT_GAP_MS) {
+						r.unknownFirstAt = unknownNow;
+						r.unknownNotified = false;
 					}
-					d6UnknownLastTime = unknownNow;
-					const unknownDuration = unknownNow - d6UnknownFirstTime;
-					if (!unknownMapNotified && unknownDuration >= D6_UNKNOWN_NOTIFY_MS) {
+					r.unknownLastAt = unknownNow;
+					const unknownDuration = unknownNow - r.unknownFirstAt;
+					if (!r.unknownNotified && unknownDuration >= D6_UNKNOWN_NOTIFY_MS) {
 						const nodeText = state.nodes.map(n => `${d6MapColName(n.col)}${n.type}(ncc${n.score.toFixed(2)}${n.shapeScore ? `/形${n.shapeScore.toFixed(2)}` : ''},亮${n.meanLum.toFixed(0)},金${n.gold})`).join(' | ');
 						const pinText = state.pin ? `${state.pin.x},${state.pin.y}` : '未识别';
 						const detail = `持续${unknownDuration}ms 定位针=${pinText} 节点: ${nodeText}`;
 						console.log(`[d6jue-map] 出现未知岛屿，暂停点击主地图；${detail}`);
 						d6jueUnknownLog(`unknown-skip ${detail}`);
-						d6jueAnalysisLog('map.unknown', {
+						d6AnalysisLog('map.unknown', {
 							step: g.d6jueStepLeft || 0,
 							duration: unknownDuration,
 							nodes: state.nodes.map(n => `${d6MapColName(n.col)}${n.type}:${n.score.toFixed(2)}:${n.meanLum.toFixed(0)}:${n.gold}`).join('|'),
@@ -2238,16 +3844,16 @@ export class Func323 implements IFuncOrigin {
 							power: g.d6juePowerLevel || 0,
 						});
 						thisScript.myToast(debugMode ? '六道觉：小地图出现未知岛屿，暂不点击主地图（记录见 d6jue_unknown.log）' : '六道觉：小地图出现未知岛屿，暂不点击主地图', 3000);
-						unknownMapNotified = true;
+						r.unknownNotified = true;
 					}
 					return false;
 				}
 				if (typeConflict) {
 					return false;
 				}
-				unknownMapNotified = false;
-				d6UnknownFirstTime = 0;
-				d6UnknownLastTime = 0;
+				r.unknownNotified = false;
+				r.unknownFirstAt = 0;
+				r.unknownLastAt = 0;
 
 				// 待确认期间：稳定地图上重读计数器，读数下降即可确认推进。
 				if (getStepTracker().pending && rowValid && mapUpdate.settled) {
@@ -2268,13 +3874,13 @@ export class Func323 implements IFuncOrigin {
 				const needRowSettle = !getStepTracker().pending && !mapUpdate.settled && rowValid && mapUpdate.waitMs > 0;
 				if (needReturnSettle || needRowSettle) {
 					let wait = Math.min(mapUpdate.waitMs, mapSettleMs);
-					if (d6LastRewardDismissTime > 0) {
-						const rewardElapsed = now() - d6LastRewardDismissTime;
-						if (rewardElapsed >= 0 && rewardElapsed < D6_POST_REWARD_WINDOW_MS) {
-							// 预留约 150ms 给随后的跨帧 map.read，使最终点击落在距获得奖励结束 >= 1400ms。
-							const needPostRewardWait = (D6_POST_REWARD_MAP_CLICK_MIN_MS - 150) - rewardElapsed;
-							if (needPostRewardWait > wait) {
-								wait = Math.min(800, needPostRewardWait);
+					if (r.mapClickUnlockAt > 0) {
+						const clickRemain = r.mapClickUnlockAt - now();
+						if (clickRemain > 150 && clickRemain <= D6_SHOP_EXIT_FOUR4_CLICK_MIN_MS) {
+							// 预留约 150ms 给随后的跨帧 map.read，使最终点击落在退场/回正保护之后。
+							const needUnlockWait = clickRemain - 150;
+							if (needUnlockWait > wait) {
+								wait = Math.min(800, needUnlockWait);
 							}
 						}
 					}
@@ -2315,7 +3921,7 @@ export class Func323 implements IFuncOrigin {
 					if (!counterRead.result && counterRead.exhausted) {
 						// 重读预算用完仍没有第二个一致读数：放弃校准，回到地图推进为准。
 						getStepTracker().cancelCounterCandidate();
-						d6jueAnalysisLog('step.alert', {
+						d6AnalysisLog('step.alert', {
 							kind: 'counter_wait_exhausted',
 							step: getStepTracker().stepNo,
 							left: getStepTracker().left,
@@ -2361,7 +3967,7 @@ export class Func323 implements IFuncOrigin {
 				&& state.reachable.length >= 1
 				&& state.reachable.length < 4
 				&& wallet >= D6_HUANXI_COST
-				&& d6HuanxiUsedSeq !== currentSeq;
+				&& r.huanxiUsedSeq !== currentSeq;
 			const allCombatRow = state.reachable.every(n => n.type === '鏖战' || n.type === '混沌');
 			const singleChaos = state.reachable.length === 1 && state.reachable[0].type === '混沌';
 			if (canHuanxiThisRow && clearMet && allCombatRow) {
@@ -2395,8 +4001,8 @@ export class Func323 implements IFuncOrigin {
 			}
 
 			// 唤息还没生效时不要点旧行：否则会白白消耗一步，新行随后才刷出来。
-			if (doClick && d6HuanxiPending) {
-				if (huanxiSig === d6HuanxiPendingSig) {
+			if (doClick && r.huanxi) {
+				if (huanxiSig === r.huanxi.beforeSig) {
 					return false;
 				}
 				// 即将点击新行，离开地图前完成扣款（稳定性检查可能赶不上这次点击）
@@ -2513,14 +4119,14 @@ export class Func323 implements IFuncOrigin {
 						anchorDevY = devCy + (anchor.y - screenCy) / anchorScale;
 						// 只接受离标定中心不超过 35px 的锚点，避免把远处的 UI 文字当成横幅缓存进来。
 						if (isFinite(anchorDevX) && Math.abs(anchorDevX - dist.cx) <= 35) {
-							const prev = d6MapAnchorXCache[slotIndex];
-							d6MapAnchorXCache[slotIndex] = prev === undefined
+							const prev = r.anchorXCache[slotIndex];
+							r.anchorXCache[slotIndex] = prev === undefined
 								? anchorDevX
 								: prev * 0.5 + anchorDevX * 0.5;
 						}
 					}
 				} else {
-					clickDevPoint = pickD6MapClickPoint(slotIndex);
+					clickDevPoint = pickD6MapClickPoint(slotIndex, r.anchorXCache);
 					if (clickDevPoint) {
 						const screenPoint = thisScript.helperBridge.helper.GetPoint(clickDevPoint.x, clickDevPoint.y, center);
 						clickOper = [[
@@ -2549,35 +4155,22 @@ export class Func323 implements IFuncOrigin {
 				// 岛屿 key 用独立自增序号：即使 stepLeft 短暂滞后/校正，同一座岛也不会复用旧 key。
 				// 点击失败重试时 islandSeq 不变，本岛 +50 仍然只记一次。
 				beginIsland(`step:${islandSeq}`);
-				if (d6LastRewardDismissTime > 0) {
-					const rewardRemain = D6_POST_REWARD_MAP_CLICK_MIN_MS - (now() - d6LastRewardDismissTime);
-					if (rewardRemain > 0 && rewardRemain <= 600) {
-						sleep(rewardRemain);
+				if (r.mapClickUnlockAt > 0) {
+					const clickRemain = r.mapClickUnlockAt - now();
+					r.mapClickUnlockAt = 0;
+					if (clickRemain > 0 && clickRemain <= D6_SHOP_EXIT_FOUR4_CLICK_MIN_MS) {
+						sleep(clickRemain);
+						perfLog('map.click_settle', clickRemain, `prev=${r.lastSlot || '-'} cur=${choice.slot}`, true);
 					}
-					d6LastRewardDismissTime = 0;
-				}
-				if (d6LastShopExitTime > 0) {
-					const shopAge = now() - d6LastShopExitTime;
-					if (shopAge >= 0 && shopAge < D6_SHOP_EXIT_WINDOW_MS) {
-						const targetMinMs = d6LastMapClickSlot === 'four-4'
-							? D6_SHOP_EXIT_FOUR4_CLICK_MIN_MS
-							: D6_SHOP_EXIT_CLICK_MIN_MS;
-						const shopRemain = targetMinMs - shopAge;
-						if (shopRemain > 0 && shopRemain <= 1200) {
-							sleep(shopRemain);
-							perfLog('map.shop_settle', shopRemain, `prev=${d6LastMapClickSlot || '-'} cur=${choice.slot} age=${shopAge}`, true);
-						}
-					}
-					d6LastShopExitTime = 0;
 				}
 				thisScript.regionClick(clickOper);
-				d6LastMapClickSlot = choice.slot;
-				getStepTracker().noteClick(now(), rowKey, lastMapHash);
+				r.lastSlot = choice.slot;
+				getStepTracker().noteClick(now(), rowKey, r.lastMapHash);
 				syncStepState();
 				g.d6jueLastMapSigTime = now();
 				// 新点击开始一轮 pending 重读预算
-				stepCounterRead = null;
-				d6jueAnalysisLog('map.step', {
+				r.stepCounterRead = null;
+				d6AnalysisLog('map.step', {
 					step: stepNo,
 					left: stepLeftBefore,
 					seq: islandSeq,
@@ -2625,7 +4218,7 @@ export class Func323 implements IFuncOrigin {
 
 		// 唤息确认期间优先处理确认弹窗与地图轮询：跳过前面的界面识别链，少绕 0.3~0.7s，
 		// 让新行更早被看到、扣款确认更早完成。正常地图流程不受影响。
-		if (d6HuanxiPending) {
+		if (g.d6jueRun && g.d6jueRun.huanxi) {
 			if (oper([OP.HUANXI_CONFIRM], '六道觉_唤息_确认')) return true;
 			const pendingDark = oper([OP.HUANXI_DARK], '六道觉_唤息_暗');
 			const pendingBright = !pendingDark && oper([OP.HUANXI_BRIGHT], '六道觉_唤息_亮');
@@ -2640,72 +4233,36 @@ export class Func323 implements IFuncOrigin {
 			// 过渡帧/点击重试再次命中「开启」时只点击、不重复统计。
 			// run.end 会把 d6jueStarted 置 false；已有进展时也允许重置，
 			// 兼容漏掉结算后直接重新开局的场景。
-			if (g.d6jueStarted && !d6RunHasProgress()) {
-				if (!startRepeatIgnored) {
-					startRepeatIgnored = true;
-					d6jueAnalysisLog('start.repeat_ignore', {
+			const prev = g.d6jueRun;
+			if (g.d6jueStarted && !d6RunHasProgress(prev ? prev.stepTracker : null)) {
+				const rCur = getRun();
+				if (!rCur.startRepeatIgnored) {
+					rCur.startRepeatIgnored = true;
+					d6AnalysisLog('start.repeat_ignore', {
 						times: g.d6jueTimes || 0,
 						step: g.d6jueStepLeft || 0,
 					});
 				}
 				return;
 			}
-			startRepeatIgnored = false;
-			d6BattleFailHandled = false;
+			const nextRun = createRun(
+				prev ? prev.mapSwitchLogged : false,
+				prev ? prev.buffPatternWarned : false,
+			);
+			const tracker = new D6StepTracker({ totalSteps: D6_TOTAL_STEPS });
+			tracker.reset(D6_TOTAL_STEPS, true, now());
+			nextRun.stepTracker = tracker;
+			g.d6jueRun = nextRun;
 			g.d6jueStarted = true;
-			unknownMapNotified = false;
-			d6UnknownFirstTime = 0;
-			d6UnknownLastTime = 0;
-			bossDetectLogged = false;
-			shopGridMissLogged = false;
-			shopEnterTime = 0;
-			mapStateCache = null;
-			d6BuffScreenSettled = false;
-			d6BuffRefreshCount = 0;
-			d6BuffScreenLastSeen = 0;
-			d6BuffWalletOcrSkipUntil = 0;
-			d6BuffLastPickTime = 0;
 			g.d6jueLeiLevel = 0;
 			g.d6juePowerLevel = 0;
 			g.d6jueCantClear = false;
 			g.d6jueShopRefresh = 0;
-			g.d6jueShopBuyPending = false;
-			g.d6jueShopBuyStage = 0;
-			g.d6jueShopBuyTime = 0;
 			g.d6jueWanxiangling = 0;
-			lastWalletOcrTime = 0;
-			d6IslandKey = '';
-			d6IslandGainDone = false;
-			d6IslandBuffGainDone = false;
-			d6PreSkillBuffSample = null;
-			d6HuanxiUsedSeq = -1;
-			d6PendingRefreshCost = 0;
-			d6PendingRefreshSource = '';
-			d6PendingRefreshWalletBefore = 0;
-			d6PendingRefreshTime = 0;
-			d6HuanxiPending = false;
-			d6HuanxiPendingTime = 0;
-			d6HuanxiPendingSig = '';
-			d6HuanxiCandidateSig = '';
-			d6HuanxiCandidateTime = 0;
-			d6LastRewardDismissTime = 0;
-			d6LastRightLeaveClickTime = 0;
-			d6LastShopExitTime = 0;
-			d6LastMapClickSlot = '';
-			d6OpeningMapIntroPending = false;
-			d6ShopBuyLastOper = null;
-			d6ShopBuyRetried = false;
-			d6BuffRefreshFailCount = 0;
 			g.d6jueStepLeft = D6_TOTAL_STEPS;
 			g.d6jueHuanxiShop = 0;
-			clearBuffSelectLock();
-			resetBuffScreenState();
 			g.d6jueLastMapSigTime = 0;
 			g.d6jueStepPending = false;
-			lastMapHash = '';
-			stepCounterRead = null;
-			stepTracker = new D6StepTracker({ totalSteps: D6_TOTAL_STEPS });
-			stepTracker.reset(D6_TOTAL_STEPS, true, now());
 			syncStepState();
 			g.d6jueCurrentBegin = now();
 			g.d6jueBossStartTime = 0;
@@ -2713,10 +4270,10 @@ export class Func323 implements IFuncOrigin {
 				g.d6jueBegin = now();
 			}
 			g.d6jueTimes = (g.d6jueTimes || 0) + 1;
-			d6juePruneArtifacts();
-			d6jueAnalysisSetRun(now());
-			d6jueAnalysisLog('step.init', { left: D6_TOTAL_STEPS, mode: 'run_reset' });
-			d6jueAnalysisLog('run.start', {
+			d6PruneArtifacts();
+			d6AnalysisSetRun(now(), D6_LOGIC_VERSION);
+			d6AnalysisLog('step.init', { left: D6_TOTAL_STEPS, mode: 'run_reset' });
+			d6AnalysisLog('run.start', {
 				ver: D6_LOGIC_VERSION,
 				times: g.d6jueTimes || 0,
 				step: g.d6jueStepLeft || 0,
@@ -2724,7 +4281,7 @@ export class Func323 implements IFuncOrigin {
 				lei: 0,
 				power: 0,
 			});
-			if (debugMode) console.log(`[d6jue-analysis] 记录文件: ${d6jueAnalysisPath()}`);
+			if (debugMode) console.log(`[d6jue-analysis] 记录文件: ${d6AnalysisPath()}`);
 		};
 
 		// ---- 开局流程：确认-选择试炼式神 / 开启-上阵式神（放在开启前，避免同时命中时重复计数）----
@@ -2742,45 +4299,60 @@ export class Func323 implements IFuncOrigin {
 		// ---- 选择舞技 ----
 		if (oper([OP.SELECT_DANCE], '六道觉_选择舞技')) return true;
 
+		const armPostRewardProtect = () => {
+			const t = now();
+			const r = getRun();
+			r.mapReadUnlockAt = t + D6_POST_REWARD_MAP_READ_MIN_MS;
+			r.mapClickUnlockAt = t + D6_POST_REWARD_MAP_CLICK_MIN_MS;
+		};
 		// ---- 初始技能（开局 buff）：固定选最右侧 ----
 		if (oper([OP.INIT_SKILL], '六道觉_初始技能界面')) {
-			d6OpeningMapIntroPending = true;
+			armPostRewardProtect();
 			return true;
 		}
 
 		// ---- 获得奖励界面：优先点掉，避免奖励弹窗遮挡后续判定 ----
 		if (oper([OP.REWARD], '六道觉_获得奖励界面')) {
-			d6LastRewardDismissTime = now();
+			armPostRewardProtect();
 			return true;
 		}
 
 		// 右下角「离开」（绽放 / 混沌秘宝）与主地图「唤息」位置重合：
-		// 点击离开后冷却期内跳过绽放/秘宝/精英，防止退场动画期间二次点击误触唤息扣 300，
-		// 同时允许主地图恢复后立即进入 handleMapNodes 读图。
-		const rightLeaveCoolingDown = d6LastRightLeaveClickTime > 0
-			&& now() - d6LastRightLeaveClickTime < D6_RIGHT_LEAVE_COOLDOWN_MS;
+		// 点击离开后同步轮询等待当前离开按钮和混沌标题退场结束，避免退场淡出帧误触发二次点击/精英或唤息。
+		const waitRightLeaveGone = (desc: any, similar: number, extraMaxMs = 1000) => {
+			const t0 = now();
+			while (now() - t0 < extraMaxMs) {
+				thisScript.keepScreen();
+				const leaveVisible = thisScript.helperBridge.helper.CompareColorEx(desc, similar, false);
+				const eliteVisible = thisScript.desc({
+					id: 323,
+					name: '六道觉_离场防重检测',
+					operator: [thisOperator[OP.CHAOS_ELITE]],
+				}, thisScript.scheme.commonConfig);
+				if (!leaveVisible && !eliteVisible) break;
+				sleep(120);
+			}
+		};
 
 		// ---- 绽放之屿：右下角直接离开，不进入战斗 ----
 		// 固定用 D6_BLOOM_SIMILAR（88）且去掉旧 retest=500：实机绽放点 (1073,693) 漂移 8~15，
 		// 过去受高 colorSimilar 影响漏判并落入秘宝误抢；放宽到 88 后在秘宝图 diff=53 仍不误伤秘宝。
-		if (!rightLeaveCoolingDown) {
-			const bloomOp = thisOperator[OP.BLOOM_LEAVE];
-			if (bloomOp && bloomOp.desc && bloomOp.oper) {
-				const bloomStart = now();
-				const bloomMatched = thisScript.helperBridge.helper.CompareColorEx(
-					bloomOp.desc,
-					D6_BLOOM_SIMILAR,
-					false,
-				);
-				if (bloomMatched) {
-					noteStepIsland('六道觉_绽放_离开');
-					thisScript.regionClick(bloomOp.oper);
-					d6LastRightLeaveClickTime = now();
-					perfLog('oper 六道觉_绽放_离开', now() - bloomStart, `matched=true retest=0 similar=${D6_BLOOM_SIMILAR}`);
-					console.log('[d6jue] 绽放离开按钮命中');
-					addIslandGainOnce('绽放岛');
-					return true;
-				}
+		const bloomOp = thisOperator[OP.BLOOM_LEAVE];
+		if (bloomOp && bloomOp.desc && bloomOp.oper) {
+			const bloomStart = now();
+			const bloomMatched = thisScript.helperBridge.helper.CompareColorEx(
+				bloomOp.desc,
+				D6_BLOOM_SIMILAR,
+				false,
+			);
+			if (bloomMatched) {
+				noteStepIsland('六道觉_绽放_离开');
+				thisScript.regionClick(bloomOp.oper);
+				waitRightLeaveGone(bloomOp.desc, D6_BLOOM_SIMILAR);
+				perfLog('oper 六道觉_绽放_离开', now() - bloomStart, `matched=true retest=0 similar=${D6_BLOOM_SIMILAR}`);
+				console.log('[d6jue] 绽放离开按钮命中');
+				addIslandGainOnce('绽放岛');
+				return true;
 			}
 		}
 
@@ -2801,30 +4373,28 @@ export class Func323 implements IFuncOrigin {
 		// 秘宝专属点是离开按钮的渐变色，不是纯色；运行时全局 colorSimilar 可能设得很高（例如 100），
 		// 用 thisScript.oper 会把 2~4 的通道差也判失败，导致秘宝漏判、精英按标题命中后反复点宝匣。
 		// 这里固定用 88（与事件用例一致）直接比较，命中后点「离开」。
-		if (!rightLeaveCoolingDown) {
-			const chestOp = thisOperator[OP.CHAOS_CHEST];
-			if (chestOp && chestOp.desc && chestOp.oper) {
-				const chestStart = now();
-				const chestMatched = thisScript.helperBridge.helper.CompareColorEx(
-					chestOp.desc,
-					D6_CHEST_SIMILAR,
-					false,
-				);
-				perfLog('oper 六道觉_混沌_幸运秘宝', now() - chestStart, `matched=${chestMatched} similar=${D6_CHEST_SIMILAR}`);
-				if (chestMatched) {
-					noteStepIsland('chest');
-					thisScript.regionClick(chestOp.oper);
-					d6LastRightLeaveClickTime = now();
-					addIslandGainOnce('混沌岛');
-					d6jueAnalysisLog('map.chest_exit', {
-						step: D6_TOTAL_STEPS - (g.d6jueStepLeft || 0) + 1,
-						wallet: g.d6jueWanxiangling || 0,
-						lei: g.d6jueLeiLevel || 0,
-						power: g.d6juePowerLevel || 0,
-					});
-					console.log('[d6jue] 混沌秘宝命中，点击离开');
-					return true;
-				}
+		const chestOp = thisOperator[OP.CHAOS_CHEST];
+		if (chestOp && chestOp.desc && chestOp.oper) {
+			const chestStart = now();
+			const chestMatched = thisScript.helperBridge.helper.CompareColorEx(
+				chestOp.desc,
+				D6_CHEST_SIMILAR,
+				false,
+			);
+			perfLog('oper 六道觉_混沌_幸运秘宝', now() - chestStart, `matched=${chestMatched} similar=${D6_CHEST_SIMILAR}`);
+			if (chestMatched) {
+				noteStepIsland('chest');
+				thisScript.regionClick(chestOp.oper);
+				waitRightLeaveGone(chestOp.desc, D6_CHEST_SIMILAR);
+				addIslandGainOnce('混沌岛');
+				d6AnalysisLog('map.chest_exit', {
+					step: D6_TOTAL_STEPS - (g.d6jueStepLeft || 0) + 1,
+					wallet: g.d6jueWanxiangling || 0,
+					lei: g.d6jueLeiLevel || 0,
+					power: g.d6juePowerLevel || 0,
+				});
+				console.log('[d6jue] 混沌秘宝命中，点击离开');
+				return true;
 			}
 		}
 
@@ -2833,7 +4403,7 @@ export class Func323 implements IFuncOrigin {
 		// 会反复点精英，永远点不到右下角「挑战」。
 		// 最后 1~2 步留给下面的首领专用 OP.BOSS_CHALLENGE/条件检查，避免绕过通关条件。
 		if ((g.d6jueStepLeft || 0) > 2 && oper([OP.BATTLE_CHALLENGE], '六道觉_挑战')) {
-			d6jueAnalysisLog('map.challenge_early', {
+			d6AnalysisLog('map.challenge_early', {
 				step: D6_TOTAL_STEPS - (g.d6jueStepLeft || 0) + 1,
 				left: g.d6jueStepLeft || 0,
 				wallet: g.d6jueWanxiangling || 0,
@@ -2846,22 +4416,31 @@ export class Func323 implements IFuncOrigin {
 		}
 
 		// ---- 混沌之屿-精英：优先点击 ----
-		if (!rightLeaveCoolingDown && oper([OP.CHAOS_ELITE], '六道觉_混沌_精英')) {
+		if (oper([OP.CHAOS_ELITE], '六道觉_混沌_精英')) {
 			// 精英选择后还会经过通用挑战按钮，每岛 +50 只记一次
 			addIslandGainOnce('混沌精英岛');
 			return true;
 		}
 
 		// ---- 商店购买确认：点击购买后必须确认成功，不能提前标记轰雷已获得 ----
+		const exitShop = () => {
+			const r = getRun();
+			r.mapClickUnlockAt = now() + (r.lastSlot === 'four-4' ? D6_SHOP_EXIT_FOUR4_CLICK_MIN_MS : D6_SHOP_EXIT_CLICK_MIN_MS);
+			thisScript.regionClick(thisScript.helperBridge.regionClickTrans([
+				[right, 1280, 720, 1200, 610, 1245, 660, 500],
+			]));
+			addIslandGainOnce('宁息岛');
+			g.d6jueShopRefresh = 0;
+			r.shopBuy = null;
+			r.shopGridMissLogged = false;
+			r.shopEnterTime = 0;
+		};
 		const completeShopBuy = (how: string) => {
 			g.d6jueLeiLevel = 1;
 			g.d6jueWanxiangling = Math.max(0, (g.d6jueWanxiangling || 0) - D6_SHOP_LEI_PRICE);
-			g.d6jueShopBuyPending = false;
-			g.d6jueShopBuyStage = 0;
-			d6ShopBuyLastOper = null;
-			d6ShopBuyRetried = false;
+			getRun().shopBuy = null;
 			console.log(`[d6jue-shop] 购买轰雷成功(${how})，当前计算余额=${g.d6jueWanxiangling}（等下一次OCR校验）`);
-			d6jueAnalysisLog('shop.buy_success', {
+			d6AnalysisLog('shop.buy_success', {
 				how,
 				stock: (g.d6jueShopRefresh || 0) + 1,
 				wallet: g.d6jueWanxiangling || 0,
@@ -2872,12 +4451,8 @@ export class Func323 implements IFuncOrigin {
 			});
 		};
 		const failShopBuy = (reason: string) => {
-			g.d6jueShopBuyPending = false;
-			g.d6jueShopBuyStage = 0;
-			d6ShopBuyLastOper = null;
-			d6ShopBuyRetried = false;
 			console.log(`[d6jue-shop] 购买轰雷失败(${reason})，退出商店且不标记轰雷`);
-			d6jueAnalysisLog('shop.buy_failed', {
+			d6AnalysisLog('shop.buy_failed', {
 				reason,
 				stock: (g.d6jueShopRefresh || 0) + 1,
 				wallet: g.d6jueWanxiangling || 0,
@@ -2885,17 +4460,12 @@ export class Func323 implements IFuncOrigin {
 				lei: g.d6jueLeiLevel || 0,
 				power: g.d6juePowerLevel || 0,
 			});
-			d6LastShopExitTime = now();
-			thisScript.regionClick(thisScript.helperBridge.regionClickTrans([
-				[right, 1280, 720, 1200, 610, 1245, 660, 500],
-			]));
-			addIslandGainOnce('宁息岛');
-			g.d6jueShopRefresh = 0;
-			shopGridMissLogged = false;
+			exitShop();
 		};
-		if (g.d6jueShopBuyPending) {
-			const stage = g.d6jueShopBuyStage || 1;
-			const elapsed = now() - (g.d6jueShopBuyTime || 0);
+		const activeShopBuy = g.d6jueRun && g.d6jueRun.shopBuy;
+		if (activeShopBuy) {
+			const stage = activeShopBuy.stage || 1;
+			const elapsed = now() - (activeShopBuy.at || 0);
 			if (stage === 1) {
 				if (elapsed >= 500) {
 					const confirmDetected = thisScript.desc({
@@ -2905,8 +4475,8 @@ export class Func323 implements IFuncOrigin {
 					}, thisScript.scheme.commonConfig);
 					if (confirmDetected && thisOperator[OP.SHOP_CONFIRM_BUY] && thisOperator[OP.SHOP_CONFIRM_BUY].oper) {
 						thisScript.regionClick(thisOperator[OP.SHOP_CONFIRM_BUY].oper);
-						g.d6jueShopBuyStage = 2;
-						g.d6jueShopBuyTime = now();
+						activeShopBuy.stage = 2;
+						activeShopBuy.at = now();
 						console.log('[d6jue-shop] 已点击确认购买，等待校验');
 						return true;
 					}
@@ -2916,12 +4486,12 @@ export class Func323 implements IFuncOrigin {
 						return true;
 					}
 					// 首点可能被开店过渡吞掉：1.5s 后仍未出确认框且轰雷图标还在，补点一次购买，避免直接超时弃买。
-					if (elapsed >= 1500 && !d6ShopBuyRetried && d6ShopBuyLastOper) {
-						d6ShopBuyRetried = true;
-						thisScript.regionClick(d6ShopBuyLastOper);
-						g.d6jueShopBuyTime = now();
+					if (elapsed >= 1500 && !activeShopBuy.retried && activeShopBuy.lastOper) {
+						activeShopBuy.retried = true;
+						thisScript.regionClick(activeShopBuy.lastOper);
+						activeShopBuy.at = now();
 						console.log('[d6jue-shop] 未见购买确认弹窗且轰雷仍在，补点一次购买');
-						d6jueAnalysisLog('shop.buy_retry', {
+						d6AnalysisLog('shop.buy_retry', {
 							stock: (g.d6jueShopRefresh || 0) + 1,
 							wallet: g.d6jueWanxiangling || 0,
 							step: g.d6jueStepLeft || 0,
@@ -2958,10 +4528,11 @@ export class Func323 implements IFuncOrigin {
 		}, thisScript.scheme.commonConfig);
 		if (shopDetected) {
 			noteStepIsland('shop');
-			if (!shopEnterTime) {
-				shopEnterTime = now();
+			const r = getRun();
+			if (!r.shopEnterTime) {
+				r.shopEnterTime = now();
 				console.log('[d6jue-shop] 进入商店');
-				d6jueAnalysisLog('shop.enter', {
+				d6AnalysisLog('shop.enter', {
 					step: g.d6jueStepLeft || 0,
 					wallet: g.d6jueWanxiangling || 0,
 					lei: g.d6jueLeiLevel || 0,
@@ -2970,7 +4541,7 @@ export class Func323 implements IFuncOrigin {
 			}
 			const leiLevel = g.d6jueLeiLevel || 0;
 			// 轰雷已满足且无待校验刷新扣费时直接退出商店，跳过约 250ms 的钱包 OCR。
-			if (leiLevel < 1 || d6PendingRefreshCost > 0) {
+			if (leiLevel < 1 || r.pendingCost) {
 				readWanxianglingOcr('shop');
 			}
 			if (leiLevel < 1) {
@@ -3003,7 +4574,7 @@ export class Func323 implements IFuncOrigin {
 										images.save(img, shot);
 										img.recycle();
 										console.log(`[d6jue-shop] 商店截图: ${shot}`);
-										d6jueAnalysisLog('shop.screenshot', { path: shot, step: g.d6jueStepLeft || 0, x: lei.x, y: lei.y, grid: gridIndex + 1 });
+										d6AnalysisLog('shop.screenshot', { path: shot, step: g.d6jueStepLeft || 0, x: lei.x, y: lei.y, grid: gridIndex + 1 });
 									}
 								}
 							} catch (e) {
@@ -3012,13 +4583,14 @@ export class Func323 implements IFuncOrigin {
 						}
 						// 九宫格购买区：只点图标下方名称/价格区，不点图标
 						thisScript.regionClick(buyOper);
-						d6ShopBuyLastOper = buyOper;
-						d6ShopBuyRetried = false;
-						g.d6jueShopBuyPending = true;
-						g.d6jueShopBuyStage = 1;
-						g.d6jueShopBuyTime = now();
+						r.shopBuy = {
+							stage: 1,
+							at: now(),
+							lastOper: buyOper,
+							retried: false,
+						};
 						console.log(`[d6jue-shop] 点击购买轰雷 九宫格${gridIndex + 1}(${Math.floor(gridIndex / 3) + 1}行${gridIndex % 3 + 1}列) ${x1},${y1},${x2},${y2}，等待确认，万相铃=${wanxiangling}`);
-						d6jueAnalysisLog('shop.buy_click', {
+						d6AnalysisLog('shop.buy_click', {
 							stock: (g.d6jueShopRefresh || 0) + 1,
 							grid: gridIndex + 1,
 							row: Math.floor(gridIndex / 3) + 1,
@@ -3040,16 +4612,16 @@ export class Func323 implements IFuncOrigin {
 					}
 					if (wanxiangling < D6_SHOP_LEI_PRICE) {
 						console.log(`[d6jue-shop] 找到轰雷但万相铃不足(${wanxiangling}<${D6_SHOP_LEI_PRICE})`);
-						d6jueAnalysisLog('shop.hit_no_money', {
+						d6AnalysisLog('shop.hit_no_money', {
 							stock: (g.d6jueShopRefresh || 0) + 1,
 							wallet: wanxiangling,
 							step: g.d6jueStepLeft || 0,
 							lei: g.d6jueLeiLevel || 0,
 						});
-					} else if (!shopGridMissLogged) {
-						shopGridMissLogged = true;
+					} else if (!r.shopGridMissLogged) {
+						r.shopGridMissLogged = true;
 						console.log(`[d6jue-shop] 轰雷图标不在九宫格内(${devX.toFixed(1)},${devY.toFixed(1)})，跳过购买`);
-						d6jueAnalysisLog('shop.buy_grid_miss', {
+						d6AnalysisLog('shop.buy_grid_miss', {
 							x: lei.x,
 							y: lei.y,
 							devX: devX.toFixed(1),
@@ -3078,7 +4650,7 @@ export class Func323 implements IFuncOrigin {
 					// 刷新费等下一次 OCR 校验
 					beginPendingRefreshCost(D6_SHOP_REFRESH_COST, 'shop_refresh', wanxiangling);
 					console.log(`[d6jue-shop] 未见轰雷，万相铃=${wanxiangling}，刷新第${g.d6jueShopRefresh}次(-${D6_SHOP_REFRESH_COST}，保留${D6_SHOP_LEI_PRICE}购买)，当前=${g.d6jueWanxiangling}（等OCR校验）`);
-					d6jueAnalysisLog('shop.refresh', {
+					d6AnalysisLog('shop.refresh', {
 						stock: g.d6jueShopRefresh,
 						walletBefore: wanxiangling,
 						walletAfter: g.d6jueWanxiangling || 0,
@@ -3090,7 +4662,7 @@ export class Func323 implements IFuncOrigin {
 					return true;
 				}
 				// 刚进店时刷新按钮可能还没稳定渲染，给一次重试，避免误判为无法刷新
-				if (!refreshAvailable && now() - shopEnterTime < 900) {
+				if (!refreshAvailable && now() - r.shopEnterTime < 900) {
 					console.log('[d6jue-shop] 刷新按钮未识别，等待界面稳定后重试');
 					return false;
 				}
@@ -3105,7 +4677,7 @@ export class Func323 implements IFuncOrigin {
 								images.save(img, shot);
 								img.recycle();
 								console.log(`[d6jue-shop] 无货退出截图: ${shot}`);
-								d6jueAnalysisLog('shop.nohit_shot', {
+								d6AnalysisLog('shop.nohit_shot', {
 									path: shot,
 									step: g.d6jueStepLeft || 0,
 									wallet: wanxiangling,
@@ -3120,7 +4692,7 @@ export class Func323 implements IFuncOrigin {
 					}
 				}
 				console.log(`[d6jue-shop] 未见轰雷且无法刷新(万相铃=${wanxiangling}，刷新${g.d6jueShopRefresh || 0}次，刷新识别=${refreshAvailable ? 1 : 0})，退出商店`);
-				d6jueAnalysisLog('shop.exit', {
+				d6AnalysisLog('shop.exit', {
 					reason: 'no_hit',
 					stock: (g.d6jueShopRefresh || 0) + 1,
 					wallet: wanxiangling,
@@ -3133,7 +4705,7 @@ export class Func323 implements IFuncOrigin {
 				});
 			} else {
 				console.log('[d6jue-shop] 轰雷已满足，退出商店');
-				d6jueAnalysisLog('shop.exit', {
+				d6AnalysisLog('shop.exit', {
 					reason: 'lei_done',
 					stock: (g.d6jueShopRefresh || 0) + 1,
 					wallet: g.d6jueWanxiangling || 0,
@@ -3142,16 +4714,7 @@ export class Func323 implements IFuncOrigin {
 					power: g.d6juePowerLevel || 0,
 				});
 			}
-			d6LastShopExitTime = now();
-			thisScript.regionClick(thisScript.helperBridge.regionClickTrans([
-				[right, 1280, 720, 1200, 610, 1245, 660, 500],
-			]));
-			addIslandGainOnce('宁息岛');
-			g.d6jueShopRefresh = 0;
-			g.d6jueShopBuyPending = false;
-			g.d6jueShopBuyStage = 0;
-			shopGridMissLogged = false;
-			shopEnterTime = 0;
+			exitShop();
 			return true;
 		}
 
@@ -3174,18 +4737,19 @@ export class Func323 implements IFuncOrigin {
 		if (bossDetected) {
 			// 首领是最后一回合：直接置 0，不依赖点击确认。
 			const bossHadPending = !!g.d6jueStepPending;
-			if (stepTracker) {
-				stepTracker.noteBoss();
+			const tracker = g.d6jueRun && (g.d6jueRun.stepTracker as D6StepTracker | null);
+			if (tracker) {
+				tracker.noteBoss();
 				syncStepState();
 			}
 			g.d6jueStepLeft = 0;
 			g.d6jueStepPending = false;
 			if (bossHadPending) {
-				d6jueAnalysisLog('map.step_confirm', { left: g.d6jueStepLeft, nodes: 'boss', reason: 'boss' });
+				d6AnalysisLog('map.step_confirm', { left: g.d6jueStepLeft, nodes: 'boss', reason: 'boss' });
 			}
 			const powerLevel = g.d6juePowerLevel || 0;
 			const leiLevel = g.d6jueLeiLevel || 0;
-			d6jueAnalysisLog('boss.enter', {
+			d6AnalysisLog('boss.enter', {
 				step: g.d6jueStepLeft || 0,
 				power: powerLevel,
 				lei: leiLevel,
@@ -3196,7 +4760,7 @@ export class Func323 implements IFuncOrigin {
 				const flag = g.d6jueCantClear ? '（无法通关标记=T）' : '';
 				const msg = `通关条件不足${flag}：力量等级=${powerLevel} 轰雷等级=${leiLevel}，结束脚本`;
 				console.log('[d6jue] ' + msg);
-				d6jueAnalysisLog('run.end', {
+				d6AnalysisLog('run.end', {
 					result: 'boss_fail',
 					reason: g.d6jueCantClear ? 'cant_clear' : 'condition',
 					step: g.d6jueStepLeft || 0,
@@ -3228,9 +4792,10 @@ export class Func323 implements IFuncOrigin {
 				const power = g.d6juePowerLevel || 0;
 				const lei = g.d6jueLeiLevel || 0;
 				const cantClear = !!g.d6jueCantClear;
-				if (!bossDetectLogged) {
-					bossDetectLogged = true;
-					d6jueAnalysisLog('boss.detect', {
+				const rChallenge = getRun();
+				if (!rChallenge.bossDetectLogged) {
+					rChallenge.bossDetectLogged = true;
+					d6AnalysisLog('boss.detect', {
 						step: g.d6jueStepLeft || 0,
 						power,
 						lei,
@@ -3244,7 +4809,7 @@ export class Func323 implements IFuncOrigin {
 					const flag = cantClear ? '（无法通关标记=T）' : '';
 					const msg = `已到首领且通关条件不足${flag}：力量=${power} 轰雷=${lei}，结束脚本`;
 					console.log('[d6jue] ' + msg);
-					d6jueAnalysisLog('boss.guard', {
+					d6AnalysisLog('boss.guard', {
 						step: g.d6jueStepLeft || 0,
 						power,
 						lei,
@@ -3274,18 +4839,19 @@ export class Func323 implements IFuncOrigin {
 			if (buffSelectLocked()) return true;
 			const powerBefore = g.d6juePowerLevel || 0;
 			g.d6juePowerLevel = powerBefore + 1;
-			d6BuffLastPickTime = now();
+			const rSkill = getRun();
+			rSkill.buffLastPickAt = now();
 			// 复用进入舞技强化前采样的 buff 卡面，供混沌精英第 1 轮选完强化切回第 2 轮卡面时提前解锁
-			lockBuffSelect(D6_SKILL_SELECT_LOCK_MS, d6PreSkillBuffSample);
-			d6PreSkillBuffSample = null;
+			lockBuffSelect(D6_SKILL_SELECT_LOCK_MS, rSkill.preSkillBuffSample);
+			rSkill.preSkillBuffSample = null;
 			resetBuffScreenState();
 			addBuffGainOnce('舞技强化选择');
-			d6jueAnalysisLog('skill.pick', {
+			d6AnalysisLog('skill.pick', {
 				powerBefore,
 				powerAfter: g.d6juePowerLevel,
 				wallet: g.d6jueWanxiangling || 0,
 				lei: g.d6jueLeiLevel || 0,
-				island: d6IslandKey,
+				island: rSkill.islandKey,
 				step: g.d6jueStepLeft || 0,
 			});
 			return true;
@@ -3295,32 +4861,31 @@ export class Func323 implements IFuncOrigin {
 		const refreshDark = oper([OP.BUFF_REFRESH_DARK], '六道觉_舞技强化_刷新_暗');
 		if (oper([OP.BUFF_REFRESH], '六道觉_舞技强化_刷新') || refreshDark) {
 			addIslandGainOnce('战斗岛');
+			const rBuff = getRun();
 			// 新 buff 界面先等入场动画结束；同一界面的后续轮次（刷新后）不重复等
-			const buffScreenGap = d6BuffScreenLastSeen ? now() - d6BuffScreenLastSeen : Infinity;
+			const prevBs = rBuff.buffScreen;
+			const buffScreenGap = prevBs && prevBs.lastSeenAt ? now() - prevBs.lastSeenAt : Infinity;
 			const isNewBuffScreen = buffScreenGap > D6_BUFF_SCREEN_GAP_MS;
 			if (isNewBuffScreen) resetBuffScreenState();
-			d6BuffScreenLastSeen = now();
+			const bs = getBuffScreen();
+			bs.lastSeenAt = now();
 			let isBuffContinuation = false;
-			if (!d6BuffScreenSettled) {
-				if (isNewBuffScreen) {
-					d6BuffRefreshCount = 0;
-					d6BuffLastRefreshTime = 0;
-				}
+			if (!bs.settled) {
 				// 混沌精英第二组卡：buff 界面没有退场，只是换了一组卡；选卡锁已经
 				// 覆盖换卡动画，再等 0.7s 入场是纯空等。普通新界面仍按原逻辑等入场。
-				const continuation = d6BuffLastPickTime > 0
-						&& now() - d6BuffLastPickTime <= D6_BUFF_CONTINUATION_MS;
+				const continuation = rBuff.buffLastPickAt > 0
+						&& now() - rBuff.buffLastPickAt <= D6_BUFF_CONTINUATION_MS;
 				isBuffContinuation = continuation;
 				if (continuation) {
 					// 混沌精英两轮选卡只给一次 +100（在第 2 轮选完后到账）；进入第 2 轮时回退第 1 轮预加，
 					// 使第 2 轮刷新费用校验的 walletBefore 与游戏内真实余额一致，且整岛总计仅 +100。
-					if (d6IslandBuffGainDone) {
+					if (rBuff.islandBuffGainDone) {
 						g.d6jueWanxiangling = Math.max(0, (g.d6jueWanxiangling || 0) - D6_ISLAND_BUFF_GAIN);
-						d6IslandBuffGainDone = false;
+						rBuff.islandBuffGainDone = false;
 					}
-					d6jueAnalysisLog('buff.continuation', {
-						gap: now() - d6BuffLastPickTime,
-						refresh: d6BuffRefreshCount,
+					d6AnalysisLog('buff.continuation', {
+						gap: now() - rBuff.buffLastPickAt,
+						refresh: bs.refreshCount,
 						lei: g.d6jueLeiLevel || 0,
 						power: g.d6juePowerLevel || 0,
 						wallet: g.d6jueWanxiangling || 0,
@@ -3329,10 +4894,10 @@ export class Func323 implements IFuncOrigin {
 				} else {
 					waitBuffCardsStable('enter', D6_BUFF_ENTER_MIN_MS, null, () => {
 						readWanxianglingOcr('buff');
-						d6BuffWalletOcrSkipUntil = now() + 3000;
+						getBuffScreen().walletOcrSkipUntil = now() + 3000;
 					});
 				}
-				d6BuffScreenSettled = true;
+				bs.settled = true;
 				thisScript.keepScreen(); // 让下面的 selectLei 用稳定后的卡面帧
 			}
 			// 混沌精英第二组：第一张卡的钱包还没结算，选卡前 OCR 既慢（约300ms），
@@ -3345,12 +4910,12 @@ export class Func323 implements IFuncOrigin {
 			// 点击只弹“万相铃不足”；因此必须同时校验余额、未扣费熔断和单屏上限。
 			const canRefreshBuff = !refreshDark
 					&& (g.d6jueWanxiangling || 0) >= D6_BUFF_REFRESH_COST
-					&& d6BuffRefreshFailCount < 1
-					&& d6BuffRefreshCount < D6_BUFF_REFRESH_MAX_PER_SCREEN;
+					&& bs.refreshFailCount < 1
+					&& bs.refreshCount < D6_BUFF_REFRESH_MAX_PER_SCREEN;
 			const enterSkillUpgrade = (logMsg: string): boolean => {
 				const preSample = readBuffCardsSample();
 				if (!oper([OP.SKILL_UPGRADE], '六道觉_舞技强化')) return false;
-				d6PreSkillBuffSample = preSample;
+				rBuff.preSkillBuffSample = preSample;
 				resetBuffScreenState();
 				console.log(logMsg);
 				return true;
@@ -3420,11 +4985,9 @@ export class Func323 implements IFuncOrigin {
 
 		// ---- 战斗失败：放弃前行 / 确定放弃 ----
 		// 失败后不能继续按“通关”结算：记录 boss_fail、清掉首领计时并停止脚本。
-		// OP.BATTLE_FAIL_GIVEUP 点“放弃前行”，OP.BATTLE_FAIL_CONFIRM 处理可能出现的二次确认；两者只收尾一次。
+		// OP.BATTLE_FAIL_GIVEUP 后同步短等并点掉可能出现的二次确认弹窗，确保单轮完成收尾。
 		const recordBattleFail = (stage: string) => {
-			if (d6BattleFailHandled) return;
-			d6BattleFailHandled = true;
-			d6jueAnalysisLog('battle.fail', {
+			d6AnalysisLog('battle.fail', {
 				stage,
 				step: g.d6jueStepLeft || 0,
 				power: g.d6juePowerLevel || 0,
@@ -3432,7 +4995,7 @@ export class Func323 implements IFuncOrigin {
 			});
 			g.d6jueBossStartTime = 0;
 			g.d6jueStarted = false;
-			d6jueAnalysisLog('run.end', {
+			d6AnalysisLog('run.end', {
 				result: 'boss_fail',
 				reason: 'battle_fail',
 				stage,
@@ -3450,6 +5013,11 @@ export class Func323 implements IFuncOrigin {
 			thisScript.rerun('__停止脚本__');
 		};
 		if (oper([OP.BATTLE_FAIL_GIVEUP], '六道觉_战斗失败_放弃前行')) {
+			for (let confirmTry = 0; confirmTry < 4; confirmTry++) {
+				sleep(250);
+				thisScript.keepScreen();
+				if (oper([OP.BATTLE_FAIL_CONFIRM], '六道觉_战斗失败_确定放弃')) break;
+			}
 			recordBattleFail('giveup');
 			return true;
 		}
@@ -3465,7 +5033,7 @@ export class Func323 implements IFuncOrigin {
 			thisConf.overTimes = Math.floor(Number(thisConf.overTimes) || 0);
 			const time = now();
 			const currentCost = Math.floor((time - (g.d6jueCurrentBegin || time)) / 1000); // 秒
-			d6jueAnalysisLog('run.end', {
+			d6AnalysisLog('run.end', {
 				result: 'clear',
 				step: g.d6jueStepLeft || 0,
 				wallet: g.d6jueWanxiangling || 0,

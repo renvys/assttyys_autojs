@@ -87,6 +87,7 @@ export type globalRootType = {
 	shangyushe: boolean;//    是否已上过预设
 	d6Loop: number;//     椒图事件点击循环数
 	d6RouFeng: number;//     椒图柔风实时buff数
+	d6jueWarmed: boolean;// 六道觉小地图识别预热标记
 	d6jueStarted: boolean;// 六道觉是否已由脚本点击「开启」进入本局
 	d6jueCantClear: boolean;// 六道觉本局已判定无法通关（T）
 	d6jueTimes: number;//    六道觉通关次数
@@ -100,12 +101,56 @@ export type globalRootType = {
 	d6jueLeiLevel: number;// 六道觉六道轰雷等级
 	d6juePowerLevel: number;// 六道觉力量等级，初始为0
 	d6jueShopRefresh: number;// 六道觉商店本次已刷新次数
-	d6jueShopBuyPending: boolean;// 六道觉已点购买，等待确认结果
-	d6jueShopBuyStage: number;// 六道觉购买阶段：1=等确认弹窗，2=已点确认等待校验
-	d6jueShopBuyTime: number;// 六道觉购买阶段开始时间
 	d6jueWanxiangling: number;// 六道觉万相铃计算值（每岛固定收益 + OCR校准）
 	d6jueStepLeft: number;// 六道觉剩余步数（孔雀国共20步）
 	d6jueHuanxiShop: number;// 六道觉本局主动唤息找商店次数
+	d6jueRun: {
+		stepTracker: any,
+		stepCounterRead: any,
+		mapCache: { hash: string, state: any } | null,
+		lastMapHash: string,
+		hasReadMap: boolean,
+		mapSwitchLogged: boolean,
+		buffPatternWarned: boolean,
+		bossDetectLogged: boolean,
+		shopGridMissLogged: boolean,
+		shopEnterTime: number,
+		lastWalletOcrTime: number,
+		startRepeatIgnored: boolean,
+		islandKey: string,
+		islandGainDone: boolean,
+		islandBuffGainDone: boolean,
+		preSkillBuffSample: any,
+		huanxiUsedSeq: number,
+		lastSlot: string,
+		mapReadUnlockAt: number,
+		mapClickUnlockAt: number,
+		unknownFirstAt: number,
+		unknownLastAt: number,
+		unknownNotified: boolean,
+		buffLock: { start: number, until: number, ms: number, sample: any } | null,
+		buffScreen: { settled: boolean, refreshCount: number, refreshFailCount: number, lastRefreshAt: number, lastSeenAt: number, walletOcrSkipUntil: number } | null,
+		buffLastPickAt: number,
+		pendingCost: { cost: number, source: string, walletBefore: number, at: number } | null,
+		huanxi: { at: number, beforeSig: string, candidateSig: string, candidateAt: number } | null,
+		shopBuy: { stage: number, at: number, lastOper: number[][], retried: boolean } | null,
+		anchorXCache: { [slotIndex: number]: number },
+	} | null;// 六道觉运行期上下文
+	d6ciWarmed: boolean;// 六道茨木小地图识别预热标记
+	d6ciBegin: number;// 六道茨木会话开始时间
+	d6ciCurrentBegin: number;// 六道茨木本局开始时间（>0 表示本局进行中）
+	d6ciTimes: number;// 六道茨木本会话局数
+	d6ciBossStartTime: number;// 六道茨木首领挑战页开始计时
+	d6ciUnknownAt: number;// 六道茨木未知岛屿连续出现起始时间（-1 表示已提示）
+	d6ciMapRetry: { sig: string, attempt: number, labelStreak: number, lastClickAt: number, huanxiUsedRow: boolean } | null;// 六道茨木主地图重试与唤息状态
+	d6ciHuanxi: { startedAt: number, confirmAt: number, deadlineAt: number, lastExternalAt: number, before: string } | null;// 六道茨木唤息等待上下文
+	d6ciDebug: { shotCount: number, lastShotAt: number, lastIdleAt: number, nullStreak: number, lastNullLogAt: number, bossClicks: number, lastBossAt: number, unknownDiagLogged: boolean, startRepeatIgnored: boolean } | null;// 六道茨木调试遥测状态
+	d6mWarmed: boolean;// 六道印记小地图识别预热标记
+	d6mBegin: number;// 六道印记会话开始时间
+	d6mTimes: number;// 六道印记本会话局数
+	d6mMapKind: '' | 'ci' | 'jue' | 'xiang';// 六道印记当前识别的地图类型
+	d6mRun: { beginAt: number, lastActiveAt: number, enteredTarget: boolean, handledTarget: boolean, pendingQuit: boolean, abortReason: string, lastMapSig: string, openingPickAt: number, nodeClick: { at: number, rowSig: string, slotIndex: number, type: string, attempts: number } | null, rowChangedAt: number, islandWaitSince: number, chaosTitleSeenAt: number, chestLeave: { via: string, at: number, attempts: number } | null, mapNullSince: number, noTargetSince: number, shotCount: number, lastShotAt: number, mapKindLogged: boolean, xiangFallbackLogged: boolean } | null;// 六道印记本局上下文
+	d6mQuit: { stage: 'menu' | 'confirm', stageAt: number, optionClicked: boolean, optionClicks: number, doubleAt: number, doubleClicks: number, lastDoubleAt: number, settleClicks: number, lastSettleAt: number } | null;// 六道印记放弃退出上下文
 	upYuHun: boolean;//      强化御魂记录界面次数
 	upYuHunIni: boolean;//      强化御魂初设置
 	bgyxLastCapture: number; // 上次截图的时间戳
@@ -257,6 +302,7 @@ export const globalRoot: globalRootType = {
 	shangyushe: true,
 	d6Loop: 0,
 	d6RouFeng: 1,
+	d6jueWarmed: false,
 	d6jueStarted: false,
 	d6jueCantClear: false,
 	d6jueTimes: 0,
@@ -270,12 +316,25 @@ export const globalRoot: globalRootType = {
 	d6jueLeiLevel: 0,
 	d6juePowerLevel: 0,
 	d6jueShopRefresh: 0,
-	d6jueShopBuyPending: false,
-	d6jueShopBuyStage: 0,
-	d6jueShopBuyTime: 0,
 	d6jueWanxiangling: 0,
 	d6jueStepLeft: 20,
 	d6jueHuanxiShop: 0,
+	d6jueRun: null,
+	d6ciWarmed: false,
+	d6ciBegin: 0,
+	d6ciCurrentBegin: 0,
+	d6ciTimes: 0,
+	d6ciBossStartTime: 0,
+	d6ciUnknownAt: 0,
+	d6ciMapRetry: null,
+	d6ciHuanxi: null,
+	d6ciDebug: null,
+	d6mWarmed: false,
+	d6mBegin: 0,
+	d6mTimes: 0,
+	d6mMapKind: '',
+	d6mRun: null,
+	d6mQuit: null,
 	upYuHun: false,
 	upYuHunIni: true,
 	bgyxLastCapture: undefined,
