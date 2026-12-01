@@ -1,6 +1,6 @@
 import { IFuncOrigin, IFuncOperatorOrigin, IFuncOperator } from '@/interface/IFunc';
 import { Script } from '@/system/script';
-import { analyzeD6Map, warmUpD6Map, D6MapState } from '@/common/d6jueMap';
+import { analyzeD6Map, warmUpD6Map, D6MapState, D6MinimapOptions } from '@/common/d6Map';
 import { bitmapToImageData } from '@/common/autoSelectBitmap';
 import { d6jueAnalysisLog } from '@/common/d6jueAnalysisLog';
 import { isD6DebugMode } from '@/common/d6jueVersion';
@@ -55,6 +55,13 @@ const D6M_MINIMAP_DEV_REGION = { x0: 1072, y0: 14, x1: 1268, y1: 226 } as const;
 const D6M_BRIGHT_DEFAULT = 135;
 const D6M_BRIGHT_MIN = 125;
 const D6M_BRIGHT_MAX = 148;
+const D6M_ANALYZE_OPTIONS: D6MinimapOptions = {
+	region: D6M_MINIMAP_DEV_REGION,
+	brightMeanDefault: D6M_BRIGHT_DEFAULT,
+	brightMeanMin: D6M_BRIGHT_MIN,
+	brightMeanMax: D6M_BRIGHT_MAX,
+	minRefineScore: 0.45,
+};
 
 // 只认这两个类型为可跳过目标（优先级大者优先）。补类型即可扩展。
 const D6M_TARGET_PRIORITY: { [type: string]: number } = {
@@ -899,7 +906,7 @@ export class Func325 implements IFuncOrigin {
 	operatorFunc(thisScript: Script, thisOperator: IFuncOperator[]): boolean {
 		if (!mapWarmedUp) {
 			mapWarmedUp = true;
-			warmUpD6Map();
+			warmUpD6Map(D6M_ANALYZE_OPTIONS);
 			let warmBmp: any = null;
 			try {
 				warmBmp = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888);
@@ -1134,12 +1141,7 @@ export class Func325 implements IFuncOrigin {
 				if (!bmp) return null;
 				try {
 					const img = bitmapToImageData(bmp);
-					return analyzeD6Map(img, {
-						region,
-						brightMeanDefault: D6M_BRIGHT_DEFAULT,
-						brightMeanMin: D6M_BRIGHT_MIN,
-						brightMeanMax: D6M_BRIGHT_MAX,
-					});
+					return analyzeD6Map(img, D6M_ANALYZE_OPTIONS);
 				} finally {
 					try {
 						bmp.recycle();

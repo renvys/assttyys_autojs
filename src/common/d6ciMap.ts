@@ -1,23 +1,8 @@
 /**
  * 六道茨木地图识别（净佛刹）
  * ============================================================================
- * 六道茨木与 323_六道觉（孔雀国）**不是同一张地图**，但小地图的节点图标/绘制规则
- * 属于同一套六道之门 UI，因此这里复用 d6jueMap 的检测与模板，只把识别区域换成
- * 净佛刹的小地图区域（analyzeD6Map 已支持传入 region）。
- *
- * 区域来源：1280x720 实机截图（tools/d6ciLocal/images）与 adb 实时截图，
- * 小地图方框约 x1105~1265 / y15~225。
- *
- * 已知差异：
- * - 净佛刹只有 鏖战 / 混沌 / 宁息 / 神秘 / 淬炼 五类，没有「绽放」；
- *   d6jueMap 的模板里没有「淬炼」，该类型目前会判为 unknown（优先级按 0 处理）。
- * - 节点位置/行结构与孔雀国不同，但检测算法（金色像素聚类 + 亮/暗 + 顶部亮行 + NCC）
- *   是通用的；先用实机验证，若不匹配再补净佛刹自己的模板。
- *
- * TODO：
- *   1. 用实机截图验证 4 类模板在净佛刹的 NCC 分数；必要时截取净佛刹模板；
- *   2. 补「淬炼」图标模板；
- *   3. 若顶部亮行策略不适用（例如净佛刹会同时亮多行），改成按定位针取最近一行。
+ * 复用 d6Map 的公共检测与基础模板，注入净佛刹独有节点模板与区域/亮暗阈值，
+ * 并补充两步选路前瞻（lookahead）与主动唤息收益评估。
  * ============================================================================
  */
 
@@ -25,29 +10,25 @@ import {
 	analyzeD6Map,
 	pickD6MapChoice,
 	warmUpD6Map,
+	readD6MapIcons,
+	d6MapSlotFor,
+	d6MapSlotIndex,
+	d6MapColName,
+	D6_MAP_SLOTS,
+	D6MapSlot,
 	D6MapState,
 	D6MapImageData,
-	readD6MapIcons,
-} from '@/common/d6jueMap';
+	D6MinimapOptions,
+	D6RawIconTemplate,
+} from '@/common/d6Map';
 
 /**
  * 主地图选择位。
- * 顺序与 324 的 OP.MAP_SLOTS 一一对应（沿用 323 的槽位命名）。
+ * 顺序与 324 的 OP.MAP_SLOTS 一一对应。
  */
-export const D6CI_MAP_SLOTS = [
-	'single',
-	'two-left',
-	'two-right',
-	'three-left',
-	'three-center',
-	'three-right',
-	'four-1',
-	'four-2',
-	'four-3',
-	'four-4',
-] as const;
+export const D6CI_MAP_SLOTS = D6_MAP_SLOTS;
 
-export type D6CIMapSlot = typeof D6CI_MAP_SLOTS[number];
+export type D6CIMapSlot = D6MapSlot;
 
 /** 小地图节点（可进入行） */
 export interface D6CIMapNode {
@@ -100,14 +81,17 @@ export const D6CI_MINIMAP_DEV_REGION = { x0: 1072, y0: 14, x1: 1268, y1: 226 } a
 
 /**
  * 净佛刹的亮/暗阈值。
- * 孔雀国默认 150 会把净佛刹的淬炼节点（实测平均亮度约 145）当成暗节点滤掉，
+ * 公共默认 150 会把净佛刹的淬炼节点（实测平均亮度约 145）当成暗节点滤掉，
  * 导致「只有单个淬炼节点」的行识别为 null、完全不点击。
  */
 const D6CI_BRIGHT_MEAN_DEFAULT = 135;
 const D6CI_BRIGHT_MEAN_MIN = 125;
 const D6CI_BRIGHT_MEAN_MAX = 148;
-/** 净佛刹只用本图 5 类实机模板：跳过孔雀国的「绽放」与「宁息」旧模板，省去冗余 NCC 与梯度补判。 */
-const D6CI_EXCLUDE_KEYS = ['zhanfang_bright', 'ningxi_bright'];
+/** 净佛刹独有 24x24 图标模板（淬炼 / 净佛刹宁息），与公共模板合并成完整 5 类模板集 */
+export const D6CI_EXTRA_TEMPLATES: readonly D6RawIconTemplate[] = [
+	{ key: 'quenlian_bright', type: '淬炼', size: 24, data: '44444346474182bcd5d84c428cd2d1d19d4637c7c7b67542434343423e79d4dac7643f4058b7d1b045403f7fc3cfce844443433d75d1dca4413b4142408fd0963e42403a478cd2c942433c69c5c79cb9623c3c3c48abcfb14741413e4b91aaba41444cb9d18a48a1b07748395ab9cec46f403c4da3a85084403d82d1b3554049b7cb8d4a55b1cec97a3c45b9c366374c795979d1793b41415eb5c88a4f72cc903f59cbc06e394139bc824e814d4141414063b6b67454bf7b63b0b086423d4140a4ba744a4141414040393dbc8d4eb8807dbf71403d3b413f6abebb6a4d50545c89633b458277b88aa15a42669e6e4e4c5ebebbbb899cb1bbbbba88979fafbbb69caa8bb3c0bcb89ea0b6b6b66296b8babab59a978ea4b3ac8fa783b1b1b5b39bb3b4b4a33b3c42468e74463f5878ae7e8e4337579855474458aeb4583d434546463e55b08e58a9837dab79494244434146a195393f474d4d496f9ea75d41a772519da97c4b4545434a8a51906b4d5654609ea28d3772aa823656a5a174514b4b41478da492625e54a4a08d445ea3a8a56743549fa3694f5647426ca4a47b487f987d4440589ba6a365404458889e5b6649505b76a491788e5b4343424287a396504143424e5b91915b707e61779b99513a4145443f6a9481424141403d4aa4a4798e886d527d969663413f42414b906843413e45699fa3899b93745946456898988f6860514382404c60628e999b744e9f7c5c4847423a587a9b9d9b8e7e8d7a81959999815c414483604a4a474646433f75989898989898989c865139424444' },
+	{ key: 'ningxi_ci_bright', type: '宁息', size: 24, data: '49494a57ddf9f9f2eee3d8d2d1d1d0d8e5eaf8f0efca5c484b4b4b456ea47a9dc4f3f4f0d4d9eee6e2c88971aa614448707d5044b88a51a04c435881bbb3774c466c7d479594405388f3b387785373bd584c4c8fe3d77a4a496cb05547738ebc506f7ad4d1dcdcceaa8179bcdbd9a86482a9cccec1c6cd7b4d56a4b1417be0cdd5dedecfc8c8d4d5d2cfd2e2655abe904b64cddc7981df8a4d4b4e4d4c4d4c4d4a4a9ee289abe1c24a4d738455bdd1774b4a4a4a4a4a4f4c48448bd5b86980714a4c7f4e66d9bf644a4a4a4a4d55895e484873c9c25149654c60494ba2d5ad544a4b4a4b5d7aa858484856c3cd84484553c54949b6bc954b4a4a4768a5b59f4e484848b7cc97494651784a59c0c67c484a4860adc8ca8f5481484988cfab5c47514b4c89bbcb6a4a4a4885cc848b74c157494a62cdb66b484c4a509eb8b5594b4a5aa6616ec3afc54c494a48c6b77f474b4b62adb5974b4c49997654a7c0ada1675e4b46b1adb14a555670afb66d4d4d4cb2548cb86384ab9f4e4d4e8db2b85b51b3bcafb75d4e4b4c60507d59659a54434a4c4f6fbaa6c75156afb0b14d4b4c4e4d505d69514a484646474b59a9adb0595c75aab152507e8c8a8c9195908b87868b673f5aafa46a64635661acad8e999fa3a8a5a4a4a4a0a0a49883b39c6160685b514a599eb5a29f9b97999b9b9b9d9e9da2ae94514f595e534b4a4a526c8a9aa3a7a3a1a1a2a6a290895e4c494850544b4b4a4b4d4f546771798a928d857c6e534d4b494a494b4c4c4b4a4a4c505254535e90c09160514f4f4d4c4848484b' },
+];
 /**
  * 净佛刹背景与边框过滤：
  * - 左上角半透明羊皮纸透出云海（lum≈77~87）会以满格金色压过左列亮节点并拉偏重心，lum>=100 可彻底清零同时保留暗节点（lum≈107~114）双峰；
@@ -115,10 +99,23 @@ const D6CI_EXCLUDE_KEYS = ['zhanfang_bright', 'ningxi_bright'];
  */
 const D6CI_GOLD_MIN_LUM = 100;
 const D6CI_MAX_CANDIDATE_X = 1253;
+/** 净佛刹全模板跳过 <0.45 的纯背景/光效假候选精搜，避免单帧耗时飙升 */
+const D6CI_MIN_REFINE_SCORE = 0.45;
+
+export const D6CI_ANALYZE_OPTIONS: D6MinimapOptions = {
+	region: D6CI_MINIMAP_DEV_REGION,
+	brightMeanDefault: D6CI_BRIGHT_MEAN_DEFAULT,
+	brightMeanMin: D6CI_BRIGHT_MEAN_MIN,
+	brightMeanMax: D6CI_BRIGHT_MEAN_MAX,
+	extraTemplates: D6CI_EXTRA_TEMPLATES,
+	minRefineScore: D6CI_MIN_REFINE_SCORE,
+	goldMinLum: D6CI_GOLD_MIN_LUM,
+	maxCandidateX: D6CI_MAX_CANDIDATE_X,
+};
 
 /**
  * 解析一帧小地图。
- * 复用 d6jueMap 的金色像素聚类 + 亮/暗判定 + 顶部亮行 + NCC 模板分类。
+ * 复用 d6Map 的金色像素聚类 + 亮/暗判定 + 顶部亮行 + NCC 模板分类。
  * allowHuanxi=false 时：单节点行跳过 lookahead，多节点行只读普通连线可达的暗行列。
  */
 export function analyzeD6CIMap(
@@ -126,16 +123,7 @@ export function analyzeD6CIMap(
 	withLookahead = false,
 	allowHuanxi = true,
 ): D6CIMapState | null {
-	const state = analyzeD6Map(image, {
-		region: D6CI_MINIMAP_DEV_REGION,
-		brightMeanDefault: D6CI_BRIGHT_MEAN_DEFAULT,
-		brightMeanMin: D6CI_BRIGHT_MEAN_MIN,
-		brightMeanMax: D6CI_BRIGHT_MEAN_MAX,
-		excludeKeys: D6CI_EXCLUDE_KEYS,
-		disableShapeFallback: true,
-		goldMinLum: D6CI_GOLD_MIN_LUM,
-		maxCandidateX: D6CI_MAX_CANDIDATE_X,
-	});
+	const state = analyzeD6Map(image, D6CI_ANALYZE_OPTIONS);
 	if (!state) return null;
 	// 过滤极低分的 unknown 噪点（score < 0.32），避免把描边/光效/擦边暗图标/首领图标算成一个节点导致槽位错位。
 	const kept = state.nodes.filter(n => !(n.type === 'unknown' && n.score < 0.32));
@@ -249,7 +237,7 @@ function analyzeD6CILookahead(image: D6MapImageData, nodes: D6CIMapNode[], needA
 		image,
 		D6CI_MINIMAP_DEV_REGION,
 		colsToRead.map(col => ({ x: D6CI_LOOKAHEAD_X[col], y: 64 })),
-		{ excludeKeys: D6CI_EXCLUDE_KEYS },
+		{ extraTemplates: D6CI_EXTRA_TEMPLATES },
 	);
 	const types = ['', '', ''];
 	for (let k = 0; k < colsToRead.length; k++) {
@@ -359,43 +347,32 @@ export function planD6CIHuanxi(state: D6CIMapState): { normalMs: number; huanxiM
 	return normalMs - huanxiMs >= D6CI_ROUTE_MIN_SAVING_MS ? { normalMs, huanxiMs, nextType } : null;
 }
 
-const D6CI_SLOTS_BY_COUNT: { [count: number]: readonly D6CIMapSlot[] } = {
-	1: ['single'],
-	2: ['two-left', 'two-right'],
-	3: ['three-left', 'three-center', 'three-right'],
-	4: ['four-1', 'four-2', 'four-3', 'four-4'],
-};
-
 /** 按指定下标构造主地图点击决策（用于两步选路或同类型多节点行精确映射槽位）。 */
 export function pickD6CIMapChoiceByIndex(
 	state: D6CIMapState,
 	index: number,
 ): D6CIMapChoice | null {
 	const count = state.reachable.length;
-	const slots = D6CI_SLOTS_BY_COUNT[count];
-	if (!slots || index < 0 || index >= count) return null;
+	const slot = d6MapSlotFor(count, index);
+	if (!slot) return null;
 	return {
 		target: state.reachable[index],
 		index,
 		count,
-		slot: slots[index],
+		slot,
 	};
 }
 
 /** 槽位名 → 324 OP.MAP_SLOTS 的 oper 下标；-1 表示无对应点击区 */
-export function d6ciMapSlotIndex(slot: D6CIMapSlot): number {
-	return D6CI_MAP_SLOTS.indexOf(slot);
-}
+export const d6ciMapSlotIndex = d6MapSlotIndex;
 
 /** 日志用：行内序号名 */
-export function d6ciMapColName(col: number): string {
-	return ['左', '中', '右'][col] || `第${col + 1}位`;
-}
+export const d6ciMapColName = d6MapColName;
 
 /**
  * 预热地图识别。
- * 复用 d6jueMap 的合成图预热，把 NCC/聚类等函数的首次编译成本提前。
+ * 复用 d6Map 的合成图预热，把 NCC/聚类等函数与净佛刹模板编译提前。
  */
 export function warmUpD6CIMap(): void {
-	warmUpD6Map();
+	warmUpD6Map(D6CI_ANALYZE_OPTIONS);
 }
