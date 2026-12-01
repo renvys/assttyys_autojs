@@ -6,6 +6,7 @@ import {
 	bitmapToImageData,
 	D6MapState,
 	D6MinimapOptions,
+	ImageDataLike,
 } from '@/common/d6Tools';
 import { d6AnalysisLog, d6AnalysisSetRun, isD6DebugMode } from '@/common/d6Debug';
 
@@ -108,11 +109,12 @@ const D6M_QUIT_MENU_GRACE_MS = 1800;
 const D6M_QUIT_CONFIRM_RETRY_MS = 3000;
 // 放弃试炼最多点 3 次（首次 + 2 次补点）；再不出确认框就停止，避免在入口/大厅盲点到 9 次。
 const D6M_QUIT_CONFIRM_MAX = 3;
-const D6M_QUIT_DOUBLE_DELAY_MS = 600;
-// 未识别到弹窗不点；确认框经识别持续可见时，按此间隔有限重试。
+// 未识别到弹窗不点；弹窗经识别持续可见时，按此间隔有限重试。
 const D6M_QUIT_DOUBLE_RETRY_MS = 700;
 const D6M_QUIT_DOUBLE_MAX = 2;
 const D6M_QUIT_TIMEOUT_MS = 30000;
+const D6M_OPENING_PICK_WINDOW_MS = 10000;
+const D6M_DIALOG_DEV_ROI = { x0: 410, y0: 230, x1: 870, y1: 560 } as const;
 
 // 同一段连续点击统计（结算面板若识别不到，至少不会无限点）
 const D6M_SETTLE_CLICK_RESET_MS = 5000;
@@ -276,6 +278,172 @@ function normalRandom(): number {
 
 function clamp(value: number, min: number, max: number): number {
 	return value < min ? min : (value > max ? max : value);
+}
+
+interface D6MConfirmDialogInfo {
+	cancelRect: [number, number, number, number];
+	confirmRect: [number, number, number, number];
+	checkboxState: 'unchecked' | 'checked' | 'none';
+	checkboxCenter: [number, number] | null;
+}
+
+const isDialogBeige = (r: number, g: number, b: number): boolean => (
+	r >= 180 && g >= 160 && b >= 135 && Math.abs(r - b) <= 60
+);
+
+const isDialogDarkCircle = (r: number, g: number, b: number): boolean => (
+	r < 110 && g < 100 && b < 90 && Math.abs(r - b) <= 35
+);
+
+const isDialogTickLight = (r: number, g: number, b: number): boolean => (
+	r >= 175 && g >= 160 && b >= 140
+);
+
+/**
+ * 在标准/加高米色确认框内动态定位红色「取消」、金色「确定」按钮与上方「不再提醒」圆框，
+ * 兼容常规高度（y≈411..465）及偏高的开局付费购买弹窗（y≈466..545）。
+ */
+export function analyzeConfirmDialogPixels(
+	image: ImageDataLike,
+	devRoi: { x0: number; y0: number; x1: number; y1: number } = D6M_DIALOG_DEV_ROI,
+): D6MConfirmDialogInfo | null {
+	const spanX = devRoi.x1 - devRoi.x0;
+	const spanY = devRoi.y1 - devRoi.y0;
+	if (!image || !image.width || !image.height || spanX <= 0 || spanY <= 0) return null;
+
+	const pxDev = (devX: number, devY: number): [number, number, number] => {
+		const bx = clamp(Math.round((devX - devRoi.x0) * image.width / spanX), 0, image.width - 1);
+		const by = clamp(Math.round((devY - devRoi.y0) * image.height / spanY), 0, image.height - 1);
+		const idx = (by * image.width + bx) * 4;
+		return [image.data[idx], image.data[idx + 1], image.data[idx + 2]];
+	};
+
+	const rowHits: Array<{ y: number; rx1: number; rx2: number; gx1: number; gx2: number }> = [];
+	for (let y = 405; y <= 545; y += 2) {
+		let redCount = 0;
+		let goldCount = 0;
+		let rx1 = 9999;
+		let rx2 = 0;
+		let gx1 = 9999;
+		let gx2 = 0;
+		for (let x = 420; x <= 615; x += 4) {
+			const [r, g, b] = pxDev(x, y);
+			if (r >= 195 && g >= 70 && g <= 135 && b <= 115 && r - b >= 90) {
+				redCount++;
+				if (x < rx1) rx1 = x;
+				if (x > rx2) rx2 = x;
+			}
+		}
+		for (let x = 665; x <= 865; x += 4) {
+			const [r, g, b] = pxDev(x, y);
+			if (r >= 210 && g >= 145 && g <= 210 && b <= 125 && r - b >= 100 && g - b >= 45) {
+				goldCount++;
+				if (x < gx1) gx1 = x;
+				if (x > gx2) gx2 = x;
+			}
+		}
+		if (redCount >= 25 && goldCount >= 25 && isDialogBeige(...pxDev(640, y))) {
+			rowHits.push({ y, rx1, rx2, gx1, gx2 });
+		}
+	}
+	if (!rowHits.length) return null;
+
+	let bestBand = [rowHits[0]];
+	let curBand = [rowHits[0]];
+	for (let i = 1; i < rowHits.length; i++) {
+		if (rowHits[i].y - rowHits[i - 1].y <= 18) {
+			curBand.push(rowHits[i]);
+		} else {
+			if (curBand.length > bestBand.length) bestBand = curBand;
+			curBand = [rowHits[i]];
+		}
+	}
+	if (curBand.length > bestBand.length) bestBand = curBand;
+	if (bestBand.length < 10 || bestBand[bestBand.length - 1].y - bestBand[0].y < 20) return null;
+
+	const btnY1 = bestBand[0].y;
+	const btnY2 = bestBand[bestBand.length - 1].y;
+	let beigeAbove = 0;
+	for (const [bx, by] of [[460, btnY1 - 150], [799, btnY1 - 150], [520, btnY1 - 80], [760, btnY1 - 80]]) {
+		if (by > devRoi.y0 + 5 && isDialogBeige(...pxDev(bx, by))) beigeAbove++;
+	}
+	if (beigeAbove < 3) return null;
+
+	let rx1 = 9999;
+	let rx2 = 0;
+	let gx1 = 9999;
+	let gx2 = 0;
+	for (const row of bestBand) {
+		if (row.rx1 < rx1) rx1 = row.rx1;
+		if (row.rx2 > rx2) rx2 = row.rx2;
+		if (row.gx1 < gx1) gx1 = row.gx1;
+		if (row.gx2 > gx2) gx2 = row.gx2;
+	}
+
+	let bestUnchecked: { score: number; cx: number; cy: number } | null = null;
+	let bestChecked: { score: number; cx: number; cy: number } | null = null;
+	const cyMin = Math.max(devRoi.y0 + 20, btnY1 - 80);
+	const cyMax = btnY1 - 22;
+	for (let cy = cyMin; cy <= cyMax; cy += 2) {
+		for (let cx = 418; cx <= 620; cx += 2) {
+			if (!isDialogBeige(...pxDev(cx, cy - 18)) || !isDialogBeige(...pxDev(cx - 18, cy))) continue;
+			let outerBeige = 0;
+			let ring9 = 0;
+			for (let a = 0; a < 24; a++) {
+				const rad = a * Math.PI / 12;
+				if (isDialogBeige(...pxDev(Math.round(cx + 18 * Math.cos(rad)), Math.round(cy + 18 * Math.sin(rad))))) outerBeige++;
+				if (isDialogDarkCircle(...pxDev(Math.round(cx + 9 * Math.cos(rad)), Math.round(cy + 9 * Math.sin(rad))))) ring9++;
+			}
+			if (outerBeige < 20) continue;
+
+			let innerDark = 0;
+			let innerTick = 0;
+			for (let dy = -3; dy <= 3; dy++) {
+				for (let dx = -3; dx <= 3; dx++) {
+					const [r, g, b] = pxDev(cx + dx, cy + dy);
+					if (isDialogDarkCircle(r, g, b)) innerDark++;
+					else if (isDialogTickLight(r, g, b)) innerTick++;
+				}
+			}
+			if (innerDark >= 40 && ring9 >= 18) {
+				const score = innerDark + ring9 + outerBeige;
+				if (!bestUnchecked || score > bestUnchecked.score) bestUnchecked = { score, cx, cy };
+				continue;
+			}
+			if (innerTick >= 15 && innerDark <= 12) {
+				let annDark = 0;
+				let topDark = 0;
+				let botDark = 0;
+				for (let dy = -13; dy <= 13; dy += 2) {
+					for (let dx = -13; dx <= 13; dx += 2) {
+						const d2 = dx * dx + dy * dy;
+						if (d2 >= 25 && d2 <= 169 && isDialogDarkCircle(...pxDev(cx + dx, cy + dy))) {
+							annDark++;
+							if (dy <= -6) topDark++;
+							if (dy >= 6) botDark++;
+						}
+					}
+				}
+				if (annDark >= 18 && topDark >= 7 && botDark >= 7) {
+					const score = annDark + innerTick + outerBeige;
+					if (!bestChecked || score > bestChecked.score) bestChecked = { score, cx, cy };
+				}
+			}
+		}
+	}
+
+	const checkboxState: D6MConfirmDialogInfo['checkboxState'] = bestUnchecked
+		? 'unchecked'
+		: (bestChecked ? 'checked' : 'none');
+	const checkboxCenter: [number, number] | null = bestUnchecked
+		? [bestUnchecked.cx, bestUnchecked.cy]
+		: (bestChecked ? [bestChecked.cx, bestChecked.cy] : null);
+	return {
+		cancelRect: [rx1 + 12, btnY1 + 6, rx2 - 12, btnY2 - 6],
+		confirmRect: [gx1 + 12, btnY1 + 6, gx2 - 12, btnY2 - 6],
+		checkboxState,
+		checkboxCenter,
+	};
 }
 
 // 运行期状态已收敛至 GlobalStore（thisScript.global.d6m*），确保停止重启时自动清空。
@@ -703,7 +871,7 @@ export class Func325 implements IFuncOrigin {
 		{ // 38 退出弹窗右侧「放弃试炼」图标（实机 大号-1：(733,345)，点图标比点文字稳）
 			oper: [[center, 1280, 720, 705, 315, 760, 385, 700]],
 		},
-		{ // 39 舞技/技能选择后的「是否花费50购买…」米色弹窗（含“不再提醒功能操作”）
+		{ // 39 保留槽位（维持 40~50 索引稳定）；开局购买弹窗改由 analyzeConfirmDialogPixels 动态定位按钮与勾选框
 			desc: [1280, 720, [
 				[center, 600, 470, 0xd9c5ae],
 				[center, 700, 470, 0xd9c5ae],
@@ -1058,6 +1226,43 @@ export class Func325 implements IFuncOrigin {
 				log(`小地图识别异常: ${e}`);
 				return null;
 			}
+		};
+
+		const inspectConfirmDialog = (): D6MConfirmDialogInfo | null => {
+			try {
+				const s = helper.GetPoint(D6M_DIALOG_DEV_ROI.x0, D6M_DIALOG_DEV_ROI.y0, center);
+				const e = helper.GetPoint(D6M_DIALOG_DEV_ROI.x1, D6M_DIALOG_DEV_ROI.y1, center);
+				if (s.x >= e.x || s.y >= e.y) return null;
+				const bmp = helper.GetBitmap(s.x, s.y, e.x, e.y);
+				if (!bmp) return null;
+				try {
+					return analyzeConfirmDialogPixels(bitmapToImageData(bmp), D6M_DIALOG_DEV_ROI);
+				} finally {
+					try {
+						bmp.recycle();
+					} catch (e) {
+						// 忽略回收异常
+					}
+				}
+			} catch (e) {
+				return null;
+			}
+		};
+
+		const classifyOpeningDialogByOcr = (): '' | 'purchase' | 'non_purchase' => {
+			try {
+				if (!thisScript.getOcrDetector || !thisScript.getOcrDetector()) return '';
+				const s = helper.GetPoint(420, 240, center);
+				const e = helper.GetPoint(860, 540, center);
+				const hits = thisScript.findText('.+', 0, [s.x, s.y, e.x, e.y], '包含') || [];
+				const joined = hits.map(item => item.label || '').join('');
+				if (!joined) return '';
+				if (/购买|花费|不再|万相赐福|勾玉/.test(joined)) return 'purchase';
+				if (/御魂|装配|放弃前行|重新挑战|战斗失败|离开/.test(joined)) return 'non_purchase';
+			} catch (e) {
+				// OCR 不可用时回退纯像素判定
+			}
+			return '';
 		};
 
 		const rowSig = (state: D6MapState): string => state.reachable.map(node => node.type).join('/');
@@ -1440,6 +1645,21 @@ export class Func325 implements IFuncOrigin {
 				return true;
 			}
 
+			const doubleDialogIndex = detectDoubleBlessing();
+			if (doubleDialogIndex >= 0 && quit.doubleClicks < D6M_QUIT_DOUBLE_MAX
+				&& (quit.doubleClicks === 0 || t - quit.lastDoubleAt >= D6M_QUIT_DOUBLE_RETRY_MS)) {
+				quit.stage = 'confirm';
+				if (clickOperator(doubleDialogIndex, true)) {
+					const clickAt = now();
+					quit.doubleClicks++;
+					quit.lastDoubleAt = clickAt;
+					quit.stageAt = clickAt;
+					log(`使用双倍掉落（第${quit.doubleClicks}次）`);
+					d6AnalysisLog('mark.quit.double_use', { n: quit.doubleClicks, map: g.d6mMapKind });
+					return true;
+				}
+			}
+
 			if (quit.stage === 'menu') {
 				if (t - quit.stageAt < D6M_QUIT_MENU_SETTLE_MS) return true;
 				const requiresMenu = g.d6mMapKind === 'xiang' || run.abortReason === 'resume_quit_menu';
@@ -1469,7 +1689,6 @@ export class Func325 implements IFuncOrigin {
 					clickDialogConfirm(true);
 					quit.stage = 'confirm';
 					quit.stageAt = t;
-					quit.doubleAt = t + D6M_QUIT_DOUBLE_DELAY_MS;
 					log('确认放弃前行');
 					d6AnalysisLog('mark.quit.confirm', {});
 					return true;
@@ -1488,34 +1707,9 @@ export class Func325 implements IFuncOrigin {
 				return true;
 			}
 
-			const doubleDialogIndex = detectDoubleBlessing();
-			if (doubleDialogIndex >= 0 && t >= quit.doubleAt && quit.doubleClicks < D6M_QUIT_DOUBLE_MAX
-				&& (quit.doubleClicks === 0 || t - quit.lastDoubleAt >= D6M_QUIT_DOUBLE_RETRY_MS)) {
-				if (clickOperator(doubleDialogIndex, true)) {
-					quit.doubleClicks++;
-					quit.lastDoubleAt = t;
-					quit.doubleAt = t + D6M_QUIT_DOUBLE_RETRY_MS;
-					quit.stageAt = t;
-					log(`使用双倍掉落（第${quit.doubleClicks}次）`);
-					d6AnalysisLog('mark.quit.double_use', { n: quit.doubleClicks, map: g.d6mMapKind });
-					return true;
-				}
-			}
-
-			const confirmDialog = detect(OP.DIALOG, '六道印记_放弃前行或万相赐福提示');
-			if (confirmDialog && quit.doubleClicks > 0 && t - quit.lastDoubleAt >= D6M_QUIT_DOUBLE_RETRY_MS) {
-				clickDevRect(550, 355, 572, 377, 250);
-				clickDevRect(455, 418, 600, 462, 400);
-				quit.doubleClicks = D6M_QUIT_DOUBLE_MAX;
-				quit.stageAt = t;
-				log('万相赐福不足：勾选不再提醒并取消购买');
-				d6AnalysisLog('mark.quit.purchase_cancel', {});
-				return true;
-			}
-			if (confirmDialog && quit.doubleClicks === 0) {
+			if (quit.doubleClicks === 0 && detect(OP.DIALOG, '六道印记_放弃前行确认框')) {
 				clickDialogConfirm();
 				quit.stageAt = t;
-				quit.doubleAt = t + D6M_QUIT_DOUBLE_DELAY_MS;
 				log('再次确认放弃前行');
 				return true;
 			}
@@ -1528,26 +1722,52 @@ export class Func325 implements IFuncOrigin {
 
 		// ===================== 七、识别链 =====================
 		if (g.d6mQuit) return handleQuit();
+		if (detectDoubleBlessing() >= 0) {
+			startQuit('resume_double_blessing', true);
+			if (g.d6mQuit) g.d6mQuit.stage = 'confirm';
+			return handleQuit();
+		}
 		if (!g.d6mRun && detect(OP.QUIT_MENU, '六道印记_退出菜单')) {
 			ensureRun();
 			return startQuit('resume_quit_menu', true);
 		}
 
-		if (detect(OP.DIALOG, '六道印记_标准确认框')) {
-			const run = g.d6mRun;
-			if (run && run.openingPickAt > 0 && now() - run.openingPickAt < 6000) {
-				clickDevRect(438, 472, 462, 494, 220);
-				clickDevRect(470, 472, 500, 494, 220);
-				clickDevRect(455, 505, 495, 540, 400);
-				run.openingPickAt = 0;
-				log('开局购买弹窗：勾选不再提醒并取消');
-				d6AnalysisLog('mark.opening.purchase_cancel', { ocr: 0 });
-			} else {
-				clickDialogConfirm();
-				log('标准确认框：点确定继续');
-				d6AnalysisLog('mark.dialog.confirm', {});
+		const curRun = g.d6mRun;
+		const inOpeningPickWindow = !!(curRun && curRun.openingPickAt > 0 && now() - curRun.openingPickAt < D6M_OPENING_PICK_WINDOW_MS);
+		const standardDialog = detect(OP.DIALOG, '六道印记_标准确认框');
+		if (standardDialog || inOpeningPickWindow) {
+			const dialog = inspectConfirmDialog();
+			if (dialog || standardDialog) {
+				const ocrKind = inOpeningPickWindow && dialog && dialog.checkboxState === 'none'
+					? classifyOpeningDialogByOcr()
+					: '';
+				if (inOpeningPickWindow && ocrKind !== 'non_purchase') {
+					if (dialog && dialog.checkboxState === 'unchecked' && dialog.checkboxCenter) {
+						const [cx, cy] = dialog.checkboxCenter;
+						clickDevRect(cx - 6, cy - 6, cx + 6, cy + 6, 260);
+					}
+					const cancelRect = dialog ? dialog.cancelRect : [455, 418, 600, 462];
+					clickDevRect(cancelRect[0], cancelRect[1], cancelRect[2], cancelRect[3], 420);
+					log(dialog && dialog.checkboxState === 'unchecked' ? '开局购买弹窗：勾选不再提醒并取消' : '开局购买弹窗：取消购买');
+					d6AnalysisLog('mark.opening.purchase_cancel', {
+						box: dialog ? dialog.checkboxState : 'fallback',
+						btnY: dialog ? dialog.cancelRect[1] : 418,
+					});
+					return true;
+				}
+				if (standardDialog || dialog) {
+					if (curRun) curRun.openingPickAt = 0;
+					if (dialog) {
+						const [x1, y1, x2, y2] = dialog.confirmRect;
+						clickDevRect(x1, y1, x2, y2, 300);
+					} else {
+						clickDialogConfirm();
+					}
+					log('标准确认框：点确定继续');
+					d6AnalysisLog('mark.dialog.confirm', {});
+					return true;
+				}
 			}
-			return true;
 		}
 
 		detectMapKind();
@@ -1645,6 +1865,7 @@ export class Func325 implements IFuncOrigin {
 		}
 		if (onMap) {
 			const curRun = ensureRun();
+			curRun.openingPickAt = 0;
 			curRun.chaosTitleSeenAt = 0;
 			if (curRun.chestLeave) {
 				const via = curRun.chestLeave.via;
