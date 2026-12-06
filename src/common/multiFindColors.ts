@@ -2270,7 +2270,7 @@ const multiFindColors: IMultiFindColorsOrigin = {
 	// 直接识别 3D 地图上的「淬炼/神秘/宁息/鏖战/混沌」文字并点击，不依赖右上小地图的行结构；
 	// 取点来自 1280x720 实机多帧跨背景稳定字心点（鏖战/混沌/宁息均含深色描边点防天空/太阳误报），similar 94。
 	'六道茨木_节点_宁息': {
-		region: [left, 1280, 720, 150, 180, 1120, 620],
+		region: [left, 1280, 720, 150, 100, 1120, 620],
 		similar: 94,
 		desc: [[1280, 720, [
 			[left, 921, 446, 0xfaf4fa],
@@ -2286,7 +2286,7 @@ const multiFindColors: IMultiFindColorsOrigin = {
 		]]],
 	},
 	'六道茨木_节点_神秘': {
-		region: [left, 1280, 720, 150, 250, 1120, 620],
+		region: [left, 1280, 720, 150, 100, 1120, 620],
 		similar: 94,
 		desc: [[1280, 720, [
 			[left, 669, 433, 0xd7cdcb],
@@ -2299,7 +2299,7 @@ const multiFindColors: IMultiFindColorsOrigin = {
 		]]],
 	},
 	'六道茨木_节点_鏖战': {
-		region: [left, 1280, 720, 150, 180, 1120, 620],
+		region: [left, 1280, 720, 150, 100, 1120, 620],
 		similar: 94,
 		desc: [[1280, 720, [
 			[left, 621, 422, 0x57391d],
@@ -2314,7 +2314,7 @@ const multiFindColors: IMultiFindColorsOrigin = {
 		]]],
 	},
 	'六道茨木_节点_混沌': {
-		region: [left, 1280, 720, 150, 180, 1120, 620],
+		region: [left, 1280, 720, 150, 100, 1120, 620],
 		similar: 94,
 		desc: [[1280, 720, [
 			[left, 389, 425, 0x211712],
@@ -2329,7 +2329,7 @@ const multiFindColors: IMultiFindColorsOrigin = {
 		]]],
 	},
 	'六道茨木_节点_淬炼': {
-		region: [left, 1280, 720, 150, 180, 1120, 620],
+		region: [left, 1280, 720, 150, 100, 1120, 620],
 		similar: 94,
 		desc: [[1280, 720, [
 			[left, 657, 440, 0xcfc3bf],

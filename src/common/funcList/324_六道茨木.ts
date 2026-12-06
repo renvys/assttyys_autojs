@@ -27,7 +27,7 @@ import {
 const left = 0;
 const center = 1;
 const right = 2;
-const D6CI_LOGIC_VERSION = 'ci_v23_huanxiExternalYield';
+const D6CI_LOGIC_VERSION = 'ci_v24_returnWindow';
 const D6_BLESSING_COLOR_SIMILAR = 88;
 
 /**
@@ -340,8 +340,31 @@ const D6I_SLOT_CANDIDATES: { [key: string]: number[][] } = {
 	'four-4': [[1030, 495], [1030, 435]],
 };
 
-const D6I_MAP_LABEL_STABLE_MS = 140;
-const D6I_MAP_LABEL_VERIFY_RADIUS = 18;
+// 离岛/选卡/开局技能点击后，按来源等待 3D 镜头停稳再扫标签；读图计算尽量重叠进动画。
+// 数据沿用 v22（commit 44ba8bfb）实测表，避免回图首帧拿到移动中的标签。
+const D6I_MAP_RETURN_CLICK_MIN_MS = 950;
+const D6I_MAP_RETURN_MIN_MS_BY_SOURCE: { [source: string]: number } = {
+	start_skill: 700,
+	mystery: 600,
+	ningxi: 850,
+	chaos_chest: 1050,
+	quenlian: 1050,
+	card: 950,
+	ningxi_shop: 850,
+};
+const D6I_MAP_RETURN_READ_MIN_MS_BY_SOURCE: { [source: string]: number } = {
+	start_skill: 450,
+	mystery: 450,
+	ningxi: 600,
+	chaos_chest: 750,
+	quenlian: 750,
+	card: 700,
+	ningxi_shop: 650,
+};
+const D6I_MAP_RETURN_NULL_GRACE_MS = 1600;
+// 只有回图后短窗口内才校验标签稳定性；窗口外直接点，避免每次点击固定等 140ms。
+const D6I_MAP_LABEL_VERIFY_WINDOW_MS = 1200;
+const D6I_MAP_LABEL_VERIFY_RADIUS = 24;
 const D6I_MAP_LABEL_SHIFT_RETRIES = 3;
 const D6I_MAP_LABEL_SHIFT_POLL_MS = 150;
 
@@ -1069,16 +1092,30 @@ export class Func324 implements IFuncOrigin {
 			return true;
 		}
 
-		const leaveIslandOverlay = (indexes: number[], name: string, logMsg: string, minElapsedMs = 0): boolean => {
+		// 记录“点击后正在回图”，供 handleMapNodes 按来源等待镜头停稳并限定标签校验窗口。
+		const markMapReturn = (source: string): void => {
+			g.d6ciMapReturnAt = now();
+			g.d6ciMapReturnSource = source;
+			g.d6ciMapVerifyUntil = 0;
+		};
+
+		const leaveIslandOverlay = (
+			indexes: number[],
+			name: string,
+			logMsg: string,
+			minElapsedMs = 0,
+			returnSource = '',
+		): boolean => {
 			const t0 = now();
 			if (!oper(indexes, name)) return false;
+			if (returnSource) markMapReturn(returnSource);
 			log(logMsg);
 			const waitDeadline = t0 + Math.max(minElapsedMs, 900);
 			thisScript.keepScreen();
 			while (now() < waitDeadline) {
 				const stillOpen = indexes.some(idx => detect(idx, `${name}_退场检查`));
 				if (!stillOpen && now() - t0 >= minElapsedMs) break;
-				sleep(120);
+				sleep(80);
 				thisScript.keepScreen();
 			}
 			return true;
@@ -1326,21 +1363,24 @@ export class Func324 implements IFuncOrigin {
 			scanOrder: string[],
 			labelType: string,
 			labelPoint: { x: number; y: number },
-			frameAScanAt: number,
 			state: D6CIMapState | null,
 			labelsAgree: boolean,
 			maySummon: boolean,
 			routeText: string,
 			visibleTypes: string[],
+			mapSource: string,
+			verifyStability: boolean,
 		): { type: string; point: { x: number; y: number }; visibleTypes: string[]; route: string; mapSource: string } | null => {
+			// 回图窗口外直接点击，恢复 v22 的快速路径；窗口内才做跨帧位置校验。
+			if (!verifyStability) {
+				return { type: labelType, point: labelPoint, visibleTypes, route: routeText, mapSource };
+			}
 			const key = `六道茨木_节点_${labelType}`;
 			const uniqueByMap = !!(state && state.reachable.filter(n => n.type === labelType).length === 1);
 			const previous = uniqueByMap ? null : thisScript.findMultiColorEx(key).slice().sort((a, b) => a.x - b.x);
 			const targetIdx = previous
 				? previous.findIndex(pt => Math.abs(pt.x - labelPoint.x) <= 2 && Math.abs(pt.y - labelPoint.y) <= 2)
 				: -1;
-			const waitFirst = Math.max(0, D6I_MAP_LABEL_STABLE_MS - (now() - frameAScanAt));
-			if (waitFirst > 0) sleep(waitFirst);
 			thisScript.keepScreen();
 			let nextSource = detectMapSource();
 			if (!nextSource) return null;
@@ -1431,11 +1471,64 @@ export class Func324 implements IFuncOrigin {
 
 		const handleMapNodes = (mapSource: string, preReadState?: D6CIMapState | null): boolean => {
 			const retry = getMapRetry();
-			if (!preReadState && retry.lastClickAt > 0 && now() - retry.lastClickAt < D6I_MAP_CLICK_COOLDOWN_MS) {
+			let fallbackState: D6CIMapState | null = preReadState || null;
+
+			// 离岛/选卡/开局技能后：先按来源等到镜头停稳，期间预读小地图；随后只在校验窗口内验标签。
+			if (!preReadState && g.d6ciMapReturnAt > 0) {
+				const returnAt = g.d6ciMapReturnAt;
+				const returnSource = g.d6ciMapReturnSource;
+				const returnMinMs = D6I_MAP_RETURN_MIN_MS_BY_SOURCE[returnSource] || D6I_MAP_RETURN_CLICK_MIN_MS;
+				const readMinMs = D6I_MAP_RETURN_READ_MIN_MS_BY_SOURCE[returnSource] || Math.max(0, returnMinMs - 250);
+				const waitStart = now();
+				const readSleep = Math.max(0, returnAt + readMinMs - waitStart);
+				if (readSleep > 0) {
+					sleep(readSleep);
+					thisScript.keepScreen();
+					mapSource = detectMapSource();
+				}
+				if (!mapSource) {
+					if (now() - returnAt > returnMinMs + D6I_MAP_RETURN_NULL_GRACE_MS) {
+						g.d6ciMapReturnAt = 0;
+						g.d6ciMapReturnSource = '';
+					}
+					return false;
+				}
+				// 只在“还有镜头等待时间”时预读，避免晚回图时白读一张小地图。
+				const preReadBeforeClick = Math.max(0, returnAt + returnMinMs - now());
+				let preState: D6CIMapState | null = null;
+				if (readSleep > 0 || preReadBeforeClick > 0) {
+					preState = readMapState(true, true);
+				}
+				const clickSleep = Math.max(0, returnAt + returnMinMs - now());
+				if (clickSleep > 0) sleep(clickSleep);
+				thisScript.keepScreen();
+				mapSource = detectMapSource();
+				if (!mapSource) {
+					if (now() - returnAt > returnMinMs + D6I_MAP_RETURN_NULL_GRACE_MS) {
+						g.d6ciMapReturnAt = 0;
+						g.d6ciMapReturnSource = '';
+					}
+					return false;
+				}
+				if (preState && preState.reachable.length > 0) fallbackState = preState;
+				d6AnalysisLog('ci.map.return_wait', {
+					from: returnSource,
+					age: waitStart - returnAt,
+					readSleep,
+					clickSleep,
+					source: mapSource,
+				});
+				g.d6ciMapReturnAt = 0;
+				g.d6ciMapReturnSource = '';
+				g.d6ciMapVerifyUntil = now() + D6I_MAP_LABEL_VERIFY_WINDOW_MS;
+			}
+
+			// 刚回图且已预读到新行时跳过点击冷却，避免冷却把标签校验窗口耗掉（v22 同策略）。
+			if (!preReadState && !fallbackState
+				&& retry.lastClickAt > 0 && now() - retry.lastClickAt < D6I_MAP_CLICK_COOLDOWN_MS) {
 				return false;
 			}
 			const summonOnlyNingxi = retry.huanxiUsedRow;
-			let fallbackState: D6CIMapState | null = preReadState || null;
 			let fallbackReason = 'label_miss';
 
 			if (retry.labelStreak >= D6I_LABEL_RETRY_BEFORE_FALLBACK) {
@@ -1454,6 +1547,11 @@ export class Func324 implements IFuncOrigin {
 					let route = '';
 					const allBattleLabels = visibleTypes.length === 1 && labelType === '鏖战';
 					const maySummon = !summonOnlyNingxi && !labelPoints.宁息 && canTryHuanxi();
+					// 回图预读的小地图行若覆盖不了当前 3D 标签（镜头停稳前读到旧行），当场重读自愈。
+					if (fallbackState && fallbackState.reachable.length > 0
+						&& !visibleTypes.every(t => fallbackState.reachable.some(n => n.type === t))) {
+						fallbackState = readMapState(true, maySummon);
+					}
 					const singleTypeMatches = !summonOnlyNingxi && !maySummon && !fallbackState && visibleTypes.length === 1
 						? thisScript.findMultiColorEx(`六道茨木_节点_${labelType}`) : null;
 					const state = summonOnlyNingxi
@@ -1475,8 +1573,10 @@ export class Func324 implements IFuncOrigin {
 					}
 
 					if (!summonOnlyNingxi || labelType === '宁息') {
+						const verifyStability = g.d6ciMapVerifyUntil > now();
 						const stable = verifyStableLabel(
-							scanOrder, labelType, labelPoint, frameAScanAt, state, labelsAgree, maySummon, route, visibleTypes,
+							scanOrder, labelType, labelPoint, state, labelsAgree, maySummon, route, visibleTypes,
+							mapSource, verifyStability,
 						);
 						if (!stable) return true;
 						const scanMs = debugMode ? now() - frameAScanAt : 0;
@@ -1708,6 +1808,9 @@ export class Func324 implements IFuncOrigin {
 			g.d6ciBossStartTime = 0;
 			g.d6ciUnknownAt = 0;
 			g.d6ciMapRetry = null;
+			g.d6ciMapReturnAt = 0;
+			g.d6ciMapReturnSource = '';
+			g.d6ciMapVerifyUntil = 0;
 			g.d6ciHuanxi = null;
 			g.d6ciDebug = null;
 			d6PruneArtifacts();
@@ -1759,7 +1862,7 @@ export class Func324 implements IFuncOrigin {
 			while (now() - t0 < D6I_CARD_POLL_TIMEOUT_MS) {
 				sleep(D6I_CARD_POLL_MS);
 				thisScript.keepScreen();
-				if (leaveIslandOverlay([OP.NINGXI_SKIP, OP.REWARD_SKIP], '六道茨木_选卡后_回血', '宁息：关闭获得奖励/回血面板', 750)) {
+				if (leaveIslandOverlay([OP.NINGXI_SKIP, OP.REWARD_SKIP], '六道茨木_选卡后_回血', '宁息：关闭获得奖励/回血面板', 750, 'ningxi')) {
 					d6AnalysisLog('ci.ningxi', { via: 'card_poll' });
 					return;
 				}
@@ -1771,6 +1874,7 @@ export class Func324 implements IFuncOrigin {
 				const cardOp = thisOperator[OP.CARD_FIXED_PICK];
 				if (!cardOp || !cardOp.oper || !cardOp.oper.length) return;
 				thisScript.regionClick(cardOp.oper as any);
+				markMapReturn('card');
 				lastPickAt = now();
 				picks++;
 				log(`选卡：补点第${picks}轮万相之赐`);
@@ -1824,6 +1928,7 @@ export class Func324 implements IFuncOrigin {
 			pollStartNext(OP.WEAPON_PICK, '六道茨木_法器-金刚杵', () => {
 				d6AnalysisLog('ci.start.weapon', { via: 'start_poll' });
 				pollStartNext(OP.INIT_SKILL, '六道茨木_初始技能-大妖威势', () => {
+					markMapReturn('start_skill');
 					d6AnalysisLog('ci.start.skill', { via: 'start_poll' });
 					sleep(300);
 				});
@@ -1912,19 +2017,19 @@ export class Func324 implements IFuncOrigin {
 		}
 
 		// ---- 宁息商店 / 宁息回血 / 神秘 / 淬炼退场 ----
-		if (leaveIslandOverlay([OP.NINGXI_SHOP], '六道茨木_宁息商店-离开', '宁息商店：直接离开', 750)) {
+		if (leaveIslandOverlay([OP.NINGXI_SHOP], '六道茨木_宁息商店-离开', '宁息商店：直接离开', 750, 'ningxi_shop')) {
 			d6AnalysisLog('ci.ningxi.shop_exit', {});
 			return true;
 		}
-		if (leaveIslandOverlay([OP.NINGXI_SKIP, OP.REWARD_SKIP], '六道茨木_宁息-点空白关闭', '宁息：关闭获得奖励/回血面板', 750)) {
+		if (leaveIslandOverlay([OP.NINGXI_SKIP, OP.REWARD_SKIP], '六道茨木_宁息-点空白关闭', '宁息：关闭获得奖励/回血面板', 750, 'ningxi')) {
 			d6AnalysisLog('ci.ningxi', {});
 			return true;
 		}
-		if (leaveIslandOverlay([OP.MYSTERY_EXIT], '六道茨木_神秘-返回', '神秘之屿：直接返回', 500)) {
+		if (leaveIslandOverlay([OP.MYSTERY_EXIT], '六道茨木_神秘-返回', '神秘之屿：直接返回', 500, 'mystery')) {
 			d6AnalysisLog('ci.mystery.exit', {});
 			return true;
 		}
-		if (leaveIslandOverlay([OP.QUENLIAN_EXIT], '六道茨木_淬炼-离开', '淬炼之屿：直接离开', 750)) {
+		if (leaveIslandOverlay([OP.QUENLIAN_EXIT], '六道茨木_淬炼-离开', '淬炼之屿：直接离开', 750, 'quenlian')) {
 			d6AnalysisLog('ci.quenlian.exit', {});
 			return true;
 		}
@@ -1964,7 +2069,7 @@ export class Func324 implements IFuncOrigin {
 
 		// ---- 挑战 / 混沌宝匣 / 混沌精英 / 鏖战选怪 ----
 		if (tryBattleChallenge()) return true;
-		if (leaveIslandOverlay([OP.CHAOS_CHEST], '六道茨木_混沌_幸运宝匣-离开', '混沌宝匣：直接离开', 750)) {
+		if (leaveIslandOverlay([OP.CHAOS_CHEST], '六道茨木_混沌_幸运宝匣-离开', '混沌宝匣：直接离开', 750, 'chaos_chest')) {
 			d6AnalysisLog('ci.chaos.chest_exit', {});
 			return true;
 		}
@@ -1981,6 +2086,7 @@ export class Func324 implements IFuncOrigin {
 
 		// ---- 选卡界面：固定点第 4 张「万相之赐」----
 		if (oper([OP.CARD_FIXED_PICK], '六道茨木_选卡-万相之赐')) {
+			markMapReturn('card');
 			log('选卡：固定点第4张万相之赐');
 			d6AnalysisLog('ci.card.pick', {});
 			pollAfterCardPick();
