@@ -1,12 +1,28 @@
+import { stopPreviousDebugEngines } from '@/common/debugRuntime';
+import { isDebugPlayerRunning } from '@/common/toolAuto';
+import core, { closeForeground, setSystemUiVisibility } from '@auto.pro/core'
+import { run } from '@auto.pro/webview'
+
+const DEBUG_RELOAD_STORAGE = 'assttyys_debug_reload';
+if (isDebugPlayerRunning()) {
+	const reloadStore = storages.create(DEBUG_RELOAD_STORAGE);
+	const currentEnginePath = files.cwd();
+	const runtimePath = reloadStore.get('runtimePath', currentEnginePath);
+	reloadStore.put('runtimePath', runtimePath);
+	const currentEngine = engines.myEngine();
+	const allEngines = engines.all();
+	const stoppedEngines = stopPreviousDebugEngines(currentEngine, allEngines, runtimePath);
+	if (stoppedEngines > 0) {
+		console.log(`[DebugPlayer] 已停止 ${stoppedEngines} 个旧项目引擎`);
+		sleep(300);
+	}
+}
+
 runtime.unloadDex('./assets/lib/scriptlib.dex');
 runtime.loadDex('./assets/lib/scriptlib.dex');
 
 runtime.unloadDex('./assets/lib/nlp-hanzi-similar-1.3.0.dex');
 runtime.loadDex('./assets/lib/nlp-hanzi-similar-1.3.0.dex');
-
-import { isDebugPlayerRunning } from '@/common/toolAuto';
-import core, { closeForeground, setSystemUiVisibility } from '@auto.pro/core'
-import { run } from '@auto.pro/webview'
 
 // $debug.setMemoryLeakDetectionEnabled(true);
 

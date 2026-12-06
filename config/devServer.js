@@ -7,6 +7,7 @@ const fs = require('fs');
 const fsPromise = fs.promises;
 
 const app = new Koa();
+let lastBuildStatus = null;
 
 app.use(koaBody());
 
@@ -38,6 +39,8 @@ app.use(async (ctx, next) => {
         const project = JSON.parse(fs.readFileSync('project.json', 'utf8'));
         project.main = 'dist/auto.js';
         ctx.body = project;
+    } else if (ctx.path === '/___debug_build') {
+        ctx.body = JSON.stringify(lastBuildStatus || { ready: false });
     } else if (ctx.path === '/___dev_log') {
         const { t, m, d } = ctx.request.body;
         if (['info', 'log', 'trace', 'debug', 'error'].includes(m));
@@ -103,12 +106,18 @@ class DevServer {
     apply(compiler) {
         compiler.hooks.done.tap('DevServer', (stats) => {
             const hasErrors = stats.hasErrors();
+            lastBuildStatus = {
+                ready: !hasErrors,
+                hash: stats.hash || '',
+                time: Date.now(),
+                error: hasErrors ? stats.toString({ all: false, errors: true, warnings: false }) : '',
+            };
             setTimeout(() => {
                 count++;
                 if (hasErrors) {
                     console.error('存在编译报错，请处理报错');
                 } else {
-                    console.log('代码已发生变更，请重新加载运行');
+                    console.log('代码已发生变更，可在调试界面点重载按钮更新');
                 }
                 if (count === 1) {
                     app.listen(2516, () => {
