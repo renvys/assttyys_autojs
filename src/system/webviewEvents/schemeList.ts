@@ -1,7 +1,7 @@
 import { fromEvent } from 'rxjs';
 import { webview } from '@/system';
 import store, { storeCommon } from '@/system/Store/store';
-import { getWebLoaded, isDebugPlayerRunning, requestMyScreenCapture, setWebLoaded } from '@/common/toolAuto';
+import { getWebLoaded, requestMyScreenCapture, setWebLoaded } from '@/common/toolAuto';
 import { getWidthPixels, getHeightPixels } from '@auto.pro/core';
 // import _ from 'lodash';
 import version, { versionList } from '@/common/version';
@@ -189,29 +189,13 @@ export default function webviewSchemeList() {
 	})
 
 	webview.on('webloaded').subscribe(([_param, done]) => {
-		const finishWebloaded = (success: boolean) => {
-			if (isDebugPlayerRunning()) {
-				const reloadStore = storages.create('assttyys_debug_reload');
-				const reloadHandoff = reloadStore.get('handoff');
-				if (reloadHandoff && (reloadHandoff.stagingPath === files.cwd() || reloadHandoff.runtimePath === files.cwd())) {
-					reloadStore.put('handoff', { ...reloadHandoff, ready: true });
-					if (reloadHandoff.runtimePath === files.cwd()) {
-						if (files.exists(reloadHandoff.stagingPath)) files.removeDir(reloadHandoff.stagingPath);
-						reloadStore.remove('handoff');
-						reloadStore.remove('reloadPending');
-					}
-				}
-			}
-			done(success);
-
-		};
 		if (getWebLoaded()) {
-			finishWebloaded(true);
+			done(true);
 			return;
 		}
 		setWebLoaded(true);
 		// 界面加载完成后申请截图权限
-		requestMyScreenCapture(finishWebloaded, helperBridge);
+		requestMyScreenCapture(done, helperBridge);
 
 		// 加载完界面后再注册返回事件
 		fromEvent(ui.emitter, 'back_pressed').subscribe((e: any) => {

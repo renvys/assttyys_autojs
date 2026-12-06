@@ -3,7 +3,6 @@ import funcList from '@/system/webviewEvents/funcList';
 import settings from '@/system/webviewEvents/settings';
 import about from '@/system/webviewEvents/about';
 import schedule from '@/system/webviewEvents/schedule';
-import debugReload from '@/system/webviewEvents/debugReload';
 
 export default function webviewEvents() {
 	schemeList();
@@ -11,5 +10,4 @@ export default function webviewEvents() {
 	settings();
 	about();
 	schedule();
-	debugReload();
 }

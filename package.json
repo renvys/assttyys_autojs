@@ -9,8 +9,7 @@
         "build": "npx webpack --config config/index.js --mode=production && node pack",
         "build2": "npx webpack --config config/index.js --mode=production",
         "startvue": "npx webpack --config config/webpack.vue.config.js --watch --mode=development",
-        "vue": "npx webpack server --config config/webpack.vue.config.js --mode=development",
-        "test:debug-runtime": "node test/debugRuntime.test.js"
+        "vue": "npx webpack server --config config/webpack.vue.config.js --mode=development"
     },
     "author": "",
     "license": "MIT",
