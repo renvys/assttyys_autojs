@@ -1,6 +1,6 @@
-import { nlpSimilarity } from '@/common/toolAuto';
-import drawFloaty from '../drawFloaty';
-import { IOcr, IOcrDetector, OcrResult } from './IOcr';
+import { isD6DebugMode } from '@/common/d6Debug';
+import { BaseOcr } from './BaseOcr';
+import { IOcrDetector, OcrResult } from './IOcr';
 
 export class MlkitOcrDetector implements IOcrDetector {
 	instance: any;
@@ -9,11 +9,23 @@ export class MlkitOcrDetector implements IOcrDetector {
 		this.instance = new MLKitOCR();
 	}
 	loadImage(bitmap: any): Array<OcrResult> {
+		if (!bitmap) return [];
 		const ajImg = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(bitmap);
-		console.time('ocr.detect');
-		const resultOrigin = this.instance.detect(ajImg);
-		console.timeEnd('ocr.detect');
-		ajImg.recycle();
+		const debugMode = isD6DebugMode();
+		let resultOrigin: any[] = [];
+		try {
+			if (debugMode) console.time('ocr.detect');
+			resultOrigin = this.instance.detect(ajImg) || [];
+			if (debugMode) console.timeEnd('ocr.detect');
+		} finally {
+			if (ajImg && typeof ajImg.recycle === 'function') {
+				try {
+					ajImg.recycle();
+				} catch (_e) {
+					/* ignore */
+				}
+			}
+		}
 		const result = resultOrigin.map(item => {
 			return new OcrResult(item.confidence, item.text, item.rotation, [{
 				// 左上
@@ -33,18 +45,20 @@ export class MlkitOcrDetector implements IOcrDetector {
 				y: item.bounds.bottom
 			}]);
 		});
-		console.log(JSON.stringify(result.map(i => i.label)));
-		console.log(JSON.stringify(result));
+		if (debugMode) {
+			console.log('[MlkitOcr]', JSON.stringify(result.map(i => i.label)));
+		}
 		return result;
 	}
 }
 
-class MlkitOcr implements IOcr {
+class MlkitOcr extends BaseOcr {
 
 	detector: MlkitOcrDetector;
 	typeName: string = 'MlkitOcr';
 
 	constructor() {
+		super();
 		this.detector = null;
 	}
 
@@ -84,84 +98,12 @@ class MlkitOcr implements IOcr {
 
 	prepare(): MlkitOcrDetector {
 		try {
-			this.detector = new MlkitOcrDetector()
+			this.detector = new MlkitOcrDetector();
 			return this.detector;
 		} catch (e) {
 			console.error($debug.getStackTrace(e));
 			return null;
 		}
-	}
-
-	findText(getBmpFunc: Function, text: string, timeout: number, region: Array<number>, textMatchMode: string): Array<OcrResult> {
-		return this.findTextByOcr(this.detector, getBmpFunc, text, timeout, region, textMatchMode);
-	}
-
-	findTextByOcr(detector: MlkitOcrDetector, getBmpFunc: Function, text: string, timeout: number, region: Array<number>, textMatchMode: string): Array<OcrResult> {
-		const startTime = new Date().getTime();
-		// eslint-disable-next-line no-constant-condition
-		while (true) {
-			let bmp = getBmpFunc();
-			if (region) {
-				const newBmp = android.graphics.Bitmap.createBitmap(bmp, region[0], region[1], region[2] - region[0], region[3] - region[1]);
-				bmp.recycle();
-				bmp = newBmp;
-			}
-			const rs = detector.loadImage(bmp);
-			bmp.recycle()
-
-			if (region) {
-				rs.forEach(item => {
-					item.points.forEach(point => {
-						point.x += region[0];
-						point.y += region[1];
-					})
-				});
-			}
-			const [mode, simStr] = (textMatchMode || '').split('|');
-			let sim = 0.7;
-			if (sim) sim = Number(simStr);
-			const res = this.findTextByOcrResult(text, rs, mode, sim);
-
-			if (res.length > 0) {
-				// console.log('识别结果', JSON.stringify(rs));
-				return res;
-			} else if (new Date().getTime() - startTime > timeout) {
-				return [];
-			}
-			// 循环延时作为sleep，防止一直在执行ocr导致cpu占用过高，与findTextWithCompareColor的做法保持一致
-			sleep(200);
-		}
-	}
-
-	findTextByOcrResult(text: string, ocrResult: Array<OcrResult>, textMatchMode: string, similarityRatio?: number): Array<OcrResult> {
-		let res = [];
-		let toDraw = [];
-		if (textMatchMode === '包含') {
-			const reg = new RegExp(text);
-			res = ocrResult.filter(item => reg.test(item.label));
-			toDraw = ocrResult.map(item => ({
-				region: [item.points[0].x, item.points[0].y, item.points[2].x, item.points[2].y],
-				color: reg.test(item.label) ? 'green' : 'red',
-				text: item.label + ':' + item.confidence
-			}));
-		} else /* if (textMatchMode === '模糊') */ {
-			res = ocrResult.filter(item => {
-				item.similar = nlpSimilarity(item.label, text);
-				log('真实相似度' + item.similar)
-				return (item.similar as number) >= (similarityRatio || .7)
-			});
-			res.sort((a, b) => (b.similar || 0) - (a.similar || 0));
-			toDraw = ocrResult.map(item => ({
-				region: [item.points[0].x, item.points[0].y, item.points[2].x, item.points[2].y],
-				color: item.similar as number >= (similarityRatio || .7) ? 'green' : 'red',
-				text: item.label + ':' + item.confidence
-			}));
-		}
-		// 开了绘制有可能绘制内容也被ocr给识别了
-		if (drawFloaty.instacne) {
-			drawFloaty.draw(toDraw, 100);
-		}
-		return res;
 	}
 }
 

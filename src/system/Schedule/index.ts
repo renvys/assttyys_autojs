@@ -119,6 +119,7 @@ export class Job extends JobOptions {
 	 * 定时推送定时器
 	 */
 	private pushTimer: NodeJS.Timeout = null;
+	private isPushingInterval: boolean = false;
 
 
 	constructor(options: JobOptions) {
@@ -169,15 +170,23 @@ export class Job extends JobOptions {
 			this.stopIntervalPush();
 			console.log(`[scheduler]定时任务运行期间定时推送，间隔：${this.pushOption.interval}秒`);
 			this.pushTimer = setInterval(() => {
-				console.log(`[scheduler]定时任务运行中推送：${JSON.stringify(this, null, 4)}`);
-				const runSeconds = Math.floor((Date.now() - this.lastRunTime.getTime()) / 1000);
-				doPush(thisScript, {
-					text: `[定时任务][${this.name}]运行中，已运行：${formatRunTime(runSeconds)}，当前时间：${formatTime(new Date())}`,
-					before() { }
+				if (this.isPushingInterval) return;
+				this.isPushingInterval = true;
+				threads.start(() => {
+					try {
+						console.log(`[scheduler]定时任务运行中推送：${this.name}`);
+						const runSeconds = Math.floor((Date.now() - this.lastRunTime.getTime()) / 1000);
+						doPush(thisScript, {
+							text: `[定时任务][${this.name}]运行中，已运行：${formatRunTime(runSeconds)}，当前时间：${formatTime(new Date())}`,
+							before() { }
+						});
+					} catch (e) {
+						console.error('[scheduler]定时任务运行中推送失败:', e);
+					} finally {
+						this.isPushingInterval = false;
+					}
 				});
-
 			}, this.pushOption.interval * 1000);
-
 		}
 	}
 

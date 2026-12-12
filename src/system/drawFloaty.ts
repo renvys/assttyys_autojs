@@ -7,7 +7,6 @@
 const drawFloaty = {
 	// 悬浮实例
 	instacne: null,
-	thread: null,
 	toDraw: [],
 	option: {
 		statusBarHeight: 0
@@ -80,17 +79,16 @@ const drawFloaty = {
 		self.instacne.board.on('draw', function (canvas) {
 			canvas.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
 			const toDraw = self.toDraw || [];
-			// if (toDraw.length) {
-			//     console.log(`准备绘制：${JSON.stringify(toDraw)}`);
-			// }
-			let toMove = 0;
-			let pts = [];
-			const now = new Date().getTime();
-			for (const item of toDraw) {
-				if (now >= item.et) {
-					toMove++
+			if (toDraw.length === 0) return;
+			const alive = [];
+			const pts = [];
+			const now = Date.now();
+			for (let i = 0; i < toDraw.length; i++) {
+				const item = toDraw[i];
+				if (!item || now >= item.et) {
 					continue;
 				}
+				alive.push(item);
 				const color = item.color;
 				const region = item.region;
 				let paint = null;
@@ -109,20 +107,18 @@ const drawFloaty = {
 						textPaint = textPaintOrange;
 						break;
 				}
-				if (!paint) return;
+				if (!paint) continue;
 				// console.log(`绘制：${JSON.stringify(item)}`);
-				pts = [...pts, device.width / 2, 0, Math.floor((region[0] + region[2]) / 2), region[1]];
-				canvas.drawRect(...region, paint);
+				pts.push(device.width / 2, 0, Math.floor((region[0] + region[2]) / 2), region[1]);
+				canvas.drawRect(region[0], region[1], region[2], region[3], paint);
 				if (item.text) {
 					canvas.drawText(item.text, region[0], region[3] + 15, textPaint);
 				}
 			}
-			self.toDraw.splice(0, toMove)
-			canvas.drawLines(pts, paintLine);
-		});
-		this.thread = threads.start(function () {
-			// 设置一个空的定时来保持线程的运行状态
-			setInterval(function () { }, 1000);
+			self.toDraw = alive;
+			if (pts.length > 0) {
+				canvas.drawLines(pts, paintLine);
+			}
 		});
 	},
 
@@ -132,23 +128,28 @@ const drawFloaty = {
 	 * @param {*} time
 	 */
 	draw: function (arr, time) {
-		arr.forEach(i => {
-			i.region[1] = i.region[1] - this.option.statusBarHeight;
-			i.region[3] = i.region[3] - this.option.statusBarHeight;
-			i.et = new Date().getTime() + time;
-		});
-		this.toDraw = this.toDraw.concat(arr);
+		if (!Array.isArray(arr) || arr.length === 0) return;
+		const et = Date.now() + time;
+		const copied = arr.map(i => ({
+			color: i.color,
+			text: i.text,
+			region: [
+				i.region[0],
+				i.region[1] - this.option.statusBarHeight,
+				i.region[2],
+				i.region[3] - this.option.statusBarHeight
+			],
+			et
+		}));
+		this.toDraw = this.toDraw.concat(copied);
 	},
 
 	// 销毁
 	destroy() {
+		this.toDraw = [];
 		if (this.instacne) {
 			this.instacne.close();
 			this.instacne = null;
-		}
-		if (this.thread) {
-			this.thread.interrupt();
-			this.thread = null;
 		}
 	}
 }

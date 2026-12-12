@@ -13,24 +13,38 @@ export interface ImageDataLike {
 	data: Uint8ClampedArray | Uint8Array | number[];
 }
 
+let reusablePixelBuf: any = null;
+let reusablePixelBufLen = 0;
+
+function obtainPixelBuffer(size: number): any {
+	if (!reusablePixelBuf || reusablePixelBufLen < size) {
+		reusablePixelBuf = java.lang.reflect.Array.newInstance(java.lang.Integer.TYPE, size);
+		reusablePixelBufLen = size;
+	}
+	return reusablePixelBuf;
+}
+
 /**
  * 把 Android Bitmap 转成小地图/图像识别需要的 RGBA 像素结构。
  *
  * 注意：调用方负责 bitmap.recycle()；本函数只读取像素，不回收原图。
+ * 内部仅复用临时 Java int[] 缓冲，每次仍返回独立的 Uint8ClampedArray，可安全跨帧持有。
  */
 export function bitmapToImageData(bitmap: any): ImageDataLike {
 	const width = bitmap.getWidth();
 	const height = bitmap.getHeight();
-	const pixels = java.lang.reflect.Array.newInstance(java.lang.Integer.TYPE, width * height);
+	const total = width * height;
+	const pixels = obtainPixelBuffer(total);
 	bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
 
-	const data = new Uint8ClampedArray(width * height * 4);
-	for (let i = 0; i < pixels.length; i++) {
+	const data = new Uint8ClampedArray(total * 4);
+	let p = 0;
+	for (let i = 0; i < total; i++) {
 		const color = pixels[i];
-		data[i * 4] = (color >> 16) & 0xff;
-		data[i * 4 + 1] = (color >> 8) & 0xff;
-		data[i * 4 + 2] = color & 0xff;
-		data[i * 4 + 3] = (color >>> 24) & 0xff;
+		data[p++] = (color >> 16) & 0xff;
+		data[p++] = (color >> 8) & 0xff;
+		data[p++] = color & 0xff;
+		data[p++] = (color >>> 24) & 0xff;
 	}
 
 	return { width, height, data };

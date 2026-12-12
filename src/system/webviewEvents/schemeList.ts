@@ -5,7 +5,7 @@ import { getWebLoaded, isDebugPlayerRunning, requestMyScreenCapture, setWebLoade
 import { handleDebugPostReloadReady, setDebugAppForeground } from '@/system/debugReload';
 import { getWidthPixels, getHeightPixels } from '@auto.pro/core';
 // import _ from 'lodash';
-import version, { versionList } from '@/common/version';
+import version, { getVersionList } from '@/common/version';
 import myFloaty from '@/system/MyFloaty';
 import defaultSchemeList, {
 	createSchemeId,
@@ -249,7 +249,7 @@ export default function webviewSchemeList() {
 		storeCommon.put('storeVersion', version);
 		done({
 			storeVersion: storeVersion,
-			versionList: versionList
+			versionList: getVersionList()
 		});
 	});
 

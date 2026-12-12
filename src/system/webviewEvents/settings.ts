@@ -434,6 +434,9 @@ export default function webviewSettigns() {
 				doInitHookConsoleLog(item.value);
 			}
 			storeCommon.put('settings', storeSettings);
+			if (item.name === 'ocrType') {
+				events.broadcast.emit('SETTINGS_OCR_CHANGED', item.value);
+			}
 			done(true);
 			console.log(storeSettings);
 			toastLog('保存成功');
@@ -446,8 +449,15 @@ export default function webviewSettigns() {
 				let ocr = null;
 				if (storeSettings.ocrType === 'MlkitOcr') {
 					ocr = mlkitOcr;
+				} else if (storeSettings.ocrType === 'MlkitOcr2') {
+					ocr = mlkitOcr2;
 				} else if (storeSettings.ocrType === 'YunxiOcr') {
 					ocr = yunxiOcr;
+				}
+				if (!ocr) {
+					toastLog('未识别的OCR类型');
+					done(false);
+					return;
 				}
 				ocr.install({
 					successCallback: function () {

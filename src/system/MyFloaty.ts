@@ -15,7 +15,8 @@ export class MyFloaty {
 	fb: any;
 	init() {
 		const storeSettings = storeCommon.get('settings', {});
-		const trueCount = storeSettings.defaultFloat.filter(item => item.referred === true).length;
+		const defaultFloat = Array.isArray(storeSettings.defaultFloat) ? storeSettings.defaultFloat : [];
+		const trueCount = defaultFloat.filter(item => item.referred === true).length;
 		const extraBtnCount = trueCount + (isDebugPlayerRunning() ? 1 : 0);
 		if (this.fb) return;
 		const self = this;
@@ -105,7 +106,7 @@ export class MyFloaty {
 				self.thisRun('autoRun');
 				return false;
 			});
-		if (storeSettings.defaultFloat.find(item => item.floatyName === '截图图标' && item.referred === true)) {
+		if (defaultFloat.find(item => item.floatyName === '截图图标' && item.referred === true)) {
 			this.fb.addItem('CapScreen')
 				.setIcon('@drawable/ic_landscape_black_48dp')
 				// 图标着色
@@ -113,22 +114,46 @@ export class MyFloaty {
 				.setColor('#FF3300')
 				.onClick((_view, _name) => {
 					threads.start(function () {
-						sleep(600);
-						script.keepScreen(); // 更新图片
-						const bmp = script.helperBridge.helper.GetBitmap();
-						const img = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(bmp);
-						const path = `/sdcard/assttyys/screenshot/${new Date().getTime()}.png`;
-						files.ensureDir(path);
-						img.saveTo(path);
-						img.recycle();
-						bmp.recycle();
-						media.scanFile(path);
-						script.myToast(`截图已保存至${path}`);
+						let bmp: any = null;
+						let img: any = null;
+						try {
+							sleep(600);
+							script.keepScreen(); // 更新图片
+							bmp = script.helperBridge.helper.GetBitmap();
+							if (!bmp) {
+								script.myToast('截图失败：未获取到图像');
+								return;
+							}
+							img = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(bmp);
+							const path = `/sdcard/assttyys/screenshot/${new Date().getTime()}.png`;
+							files.ensureDir(path);
+							img.saveTo(path);
+							media.scanFile(path);
+							script.myToast(`截图已保存至${path}`);
+						} catch (e) {
+							console.error('[MyFloaty] 截图保存失败:', e);
+							script.myToast('截图保存失败');
+						} finally {
+							if (img && typeof img.recycle === 'function') {
+								try {
+									img.recycle();
+								} catch (_e) {
+									/* ignore */
+								}
+							}
+							if (bmp && typeof bmp.recycle === 'function') {
+								try {
+									bmp.recycle();
+								} catch (_e) {
+									/* ignore */
+								}
+							}
+						}
 					});
 					return false;
 				});
 		}
-		if (storeSettings.defaultFloat.find(item => item.floatyName === '日志图标' && item.referred === true)) {
+		if (defaultFloat.find(item => item.floatyName === '日志图标' && item.referred === true)) {
 			this.fb.addItem('ViewLogConsole')
 				.setIcon('@drawable/ic_assignment_black_48dp')
 				// 图标着色
@@ -146,7 +171,7 @@ export class MyFloaty {
 				});
 		}
 
-		if ($device.sdkInt >= 23 && storeSettings.defaultFloat.find(item => item.floatyName === '定时图标' && item.referred === true)) { // android 6
+		if ($device.sdkInt >= 23 && defaultFloat.find(item => item.floatyName === '定时图标' && item.referred === true)) { // android 6
 			this.fb.addItem('ScheduleList')
 				.setIcon('@drawable/ic_list_black_48dp')
 				// 图标着色

@@ -11,13 +11,24 @@ import { IMyAutomator } from '@/system/MyAutomator';
 
 const devWidth = 1280;
 const devHeight = 720;
-let screenWidth = getWidthPixels();
-let screenHeight = getHeightPixels();
-// const scale = screenHeight / devHeight;
-if (screenWidth < screenHeight) {
-	const t = screenWidth;
-	screenWidth = screenHeight;
-	screenHeight = t;
+
+let cachedAndroidId: string | null = null;
+function getCachedAndroidId(): string {
+	if (cachedAndroidId === null) {
+		cachedAndroidId = String(device.getAndroidId() || '');
+	}
+	return cachedAndroidId;
+}
+
+function getLandscapeScreenSize(): [number, number] {
+	let w = getWidthPixels();
+	let h = getHeightPixels();
+	if (w < h) {
+		const t = w;
+		w = h;
+		h = t;
+	}
+	return [w, h];
 }
 
 export interface IhelperBridge {
@@ -40,11 +51,13 @@ export class helperBridge implements IhelperBridge {
 	helper = null;
 	helperPoly = {};
 	getHelper(dw: number, dh: number) {
-		if (!this.helperPoly[dw + '_' + dh]) {
-			this.helperPoly[dw + '_' + dh] = com.scriptlib.AnchorGraphicHelper.Create(runtime, dw, dh, 0, 0, screenWidth - 1, screenHeight - 1);
-			console.log(`初始化helper:[${dw}, ${dh}]:${this.helperPoly[dw + '_' + dh]}`);
+		const [sw, sh] = getLandscapeScreenSize();
+		const key = `${dw}_${dh}_${sw}_${sh}`;
+		if (!this.helperPoly[key]) {
+			this.helperPoly[key] = com.scriptlib.AnchorGraphicHelper.Create(runtime, dw, dh, 0, 0, sw - 1, sh - 1);
+			console.log(`初始化helper:[${dw}, ${dh}]@${sw}x${sh}:${this.helperPoly[key]}`);
 		}
-		return this.helperPoly[dw + '_' + dh];
+		return this.helperPoly[key];
 	}
 	init() {
 		console.log('init', com.scriptlib.AnchorGraphicHelper);
@@ -106,13 +119,14 @@ export class helperBridge implements IhelperBridge {
 	// 按顺序点击
 	regionClick(transedOper: [number, number, number, number, number, number?][], baseSleep: number, randomSleep: number) {
 		const self = this;
+		const androidId = getCachedAndroidId();
 		transedOper.forEach(item => {
 			if (item[0] >= 0) {
 				// let x = random(item[0], item[2]);
 				// let y = random(item[1], item[3]);
-				const [x, y] = getRegionBiasRnd2(item, [strHashToNum(device.getAndroidId(), item[0], item[2]), strHashToNum(device.getAndroidId(), item[1], item[3])], 1);
+				const [x, y] = getRegionBiasRnd2(item, [strHashToNum(androidId, item[0], item[2]), strHashToNum(androidId, item[1], item[3])], 1);
 				const pressTimeout = item[5] ? random(item[5], item[5] + 50) : random(10, 60);
-				console.log(`执行点击操作 === x坐标:${Math.trunc(x)}, y坐标:${Math.trunc(y)}, oper为[${transedOper[0][0]}, ${transedOper[0][1]}, ${transedOper[0][2]}, ${transedOper[0][3]}, ${transedOper[0][4]}]`);
+				console.log(`执行点击操作 === x坐标:${Math.trunc(x)}, y坐标:${Math.trunc(y)}, oper为[${item[0]}, ${item[1]}, ${item[2]}, ${item[3]}, ${item[4]}]`);
 				if (drawFloaty.instacne) {
 					const toDraw = [{
 						color: 'orange',
@@ -131,7 +145,7 @@ export class helperBridge implements IhelperBridge {
 
 			// sleep(item[4] + random(baseSleep || 0, randomSleep || 0));
 			const sleepRegion: [number, number] = [item[4] + (baseSleep || 0), item[4] + (baseSleep || 0) + (randomSleep || 0)];
-			sleep(getNormalRandom(sleepRegion, strHashToNum(device.getAndroidId(), sleepRegion[0], sleepRegion[1])))
+			sleep(getNormalRandom(sleepRegion, strHashToNum(androidId, sleepRegion[0], sleepRegion[1])));
 		});
 	}
 
@@ -142,22 +156,9 @@ export class helperBridge implements IhelperBridge {
 	regionStepRandomClick(transedOperStepRandom, baseSleep: number, randomSleep: number): void {
 		// 生成一套，然后给regionClick操作
 		const oper = [];
+		const androidId = getCachedAndroidId();
 		transedOperStepRandom.forEach(item => {
-			// let sum = 0;
-			// for (let i = 0; i < item.length; i++) {
-			//     sum += item[i][5];
-			// }
-			// let rn = random(0, sum - 1);
-			// let curSum = 0;
-			// for (let i = 0; i < item.length; i++) {
-			//     // 命中
-			//     if (rn >= curSum && rn < curSum + item[i][5]) {
-			//         oper.push(item[i]);
-			//         break;
-			//     }
-			//     curSum += item[i][5];
-			// }
-			oper.push(item[hash(0, item.length - 1, device.getAndroidId())]);
+			oper.push(item[hash(0, item.length - 1, androidId)]);
 		});
 		this.regionClick(oper, baseSleep, randomSleep);
 	}
@@ -172,7 +173,7 @@ export class helperBridge implements IhelperBridge {
 		);
 		// sleep(baseSleep + random(0, randomSleep))
 		const sleepRegion: [number, number] = [baseSleep, baseSleep + randomSleep];
-		sleep(getNormalRandom(sleepRegion, strHashToNum(device.getAndroidId(), sleepRegion[0], sleepRegion[1])))
+		sleep(getNormalRandom(sleepRegion, strHashToNum(getCachedAndroidId(), sleepRegion[0], sleepRegion[1])));
 		console.log(`执行滑动操作 === ${transedOperS}`);
 	}
 	/**
@@ -215,8 +216,9 @@ export class helperBridge implements IhelperBridge {
 
 	// 使用oper[]按顺序滑动
 	regionGesture(transedOper: [number, number, number, number, number?, number?][], duration: number, randomSleep: number): void {
+		const androidId = getCachedAndroidId();
 		const points = transedOper.map(item => {
-			return getRegionBiasRnd2(item, [strHashToNum(device.getAndroidId(), item[0], item[2]), strHashToNum(device.getAndroidId(), item[1], item[3])], 1);
+			return getRegionBiasRnd2(item, [strHashToNum(androidId, item[0], item[2]), strHashToNum(androidId, item[1], item[3])], 1);
 		});
 
 		console.log(`执行滑动操作 === ${points}`);
@@ -234,7 +236,7 @@ export class helperBridge implements IhelperBridge {
 		this.automator.gesture(duration, ...points);
 		// sleep(random(0, randomSleep || 0));
 		const sleepRegion: [number, number] = [0, randomSleep || 0];
-		sleep(getNormalRandom(sleepRegion, strHashToNum(device.getAndroidId(), sleepRegion[0], sleepRegion[1])));
+		sleep(getNormalRandom(sleepRegion, strHashToNum(androidId, sleepRegion[0], sleepRegion[1])));
 	}
 }
 

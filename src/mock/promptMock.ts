@@ -1,4 +1,4 @@
-import { versionList } from '../common/version';
+import { getVersionList } from '../common/version';
 
 const promptMockData = {
 	getScheme: function (_schemeName) {
@@ -138,6 +138,7 @@ const promptMockData = {
 		return 'success';
 	},
 	versionInfo: function () {
+		const versionList = getVersionList();
 		return {
 			storeVersion: versionList[versionList.length - 1].version,
 			versionList: versionList

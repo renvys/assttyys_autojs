@@ -5,12 +5,28 @@ import { IhelperBridge } from '@/system/helperBridge';
 import type { Script } from '@/system/script';
 import script from '@/system/script';
 
-import { storeCommon } from '@/system/Store/store';
 import { getWidthPixels, getHeightPixels } from '@auto.pro/core';
 
-// importClass(android.graphics.Color);
-// importPackage(android.content);
-import fmmxQuestionList from '@/common/fmmxQuestionList';
+let cachedFmmxQuestionList: Array<{ question: string, ans: string }> | null = null;
+function loadFmmxQuestionList(): Array<{ question: string, ans: string }> {
+	if (cachedFmmxQuestionList !== null) return cachedFmmxQuestionList;
+	try {
+		if (typeof files !== 'undefined' && files && typeof files.cwd === 'function') {
+			const raw = files.read(files.cwd() + '/assets/data/fmmxQuestionList.json');
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				if (Array.isArray(parsed)) {
+					cachedFmmxQuestionList = parsed;
+					return cachedFmmxQuestionList;
+				}
+			}
+		}
+	} catch (e) {
+		console.error('[toolAuto] 读取 fmmxQuestionList.json 失败:', e);
+	}
+	cachedFmmxQuestionList = [];
+	return cachedFmmxQuestionList;
+}
 
 export function search(list: Record<string, any>[], prop: string, str: string) {
 	let maxSimilarity = 0;
@@ -32,7 +48,7 @@ export function search(list: Record<string, any>[], prop: string, str: string) {
 }
 
 export function questionSearch(str: string) {
-	return search(fmmxQuestionList, 'question', str);
+	return search(loadFmmxQuestionList(), 'question', str);
 }
 export function requestMyScreenCapture(callback: Function, helperBridge: IhelperBridge) {
 	if (device.sdkInt >= 29 && auto.service) {
@@ -192,24 +208,37 @@ export function getRegionBiasRnd(region, pointBias, influence) {
  * @returns v
  */
 export function getNormalRandom(range: [number, number], mean: number): number {
-	if (range[0] == range[1]) return range[0];
-	if (range[0] > range[1]) return getNormalRandom([range[1], range[0]], mean);
-	if (mean >= range[1]) mean = range[1];
-	if (mean <= range[0]) mean = range[0];
-
-	const stdDevMin = (range[1] - range[0]) / ((range[1] - range[0]) * 4 / Math.min(range[1] - mean, mean - range[0]))
-
-	let u = 0, v = 0;
-	while (u === 0) u = Math.random(); // 避免u为0
-	while (v === 0) v = Math.random();
-	const z = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
-
-	const num = z * stdDevMin + mean; // 应用标准差和平均值
-
-	if (num < range[0] || num > range[1]) {
-		return getNormalRandom(range, mean);
+	let lo = Number(range[0]);
+	let hi = Number(range[1]);
+	if (!isFinite(lo) || !isFinite(hi)) return 0;
+	if (lo > hi) {
+		const tmp = lo;
+		lo = hi;
+		hi = tmp;
 	}
-	return Math.floor(num);
+	if (lo === hi) return Math.floor(lo);
+	let safeMean = isFinite(mean) ? mean : (lo + hi) / 2;
+	if (safeMean < lo) safeMean = lo;
+	if (safeMean > hi) safeMean = hi;
+
+	const edgeDist = Math.min(hi - safeMean, safeMean - lo);
+	if (edgeDist <= 0) return Math.floor(safeMean);
+	const stdDevMin = edgeDist / 4;
+
+	let lastNum = safeMean;
+	for (let attempt = 0; attempt < 32; attempt++) {
+		let u = 0;
+		let v = 0;
+		while (u === 0) u = Math.random(); // 避免u为0
+		while (v === 0) v = Math.random();
+		const z = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+		const num = z * stdDevMin + safeMean; // 应用标准差和平均值
+		lastNum = num;
+		if (num >= lo && num <= hi) {
+			return Math.floor(num);
+		}
+	}
+	return Math.floor(Math.max(lo, Math.min(hi, lastNum)));
 }
 
 
@@ -221,24 +250,53 @@ export function getNormalRandom(range: [number, number], mean: number): number {
  * @returns
  */
 export function getRegionBiasRnd2(region, pointBias, influence) {
-	let [meanX, meanY] = pointBias;
-	// 防御：均值不是有限数时退回区间中心，避免 NaN 传到 automator.press。
-	if (!isFinite(meanX)) meanX = (region[0] + region[2]) / 2;
-	if (!isFinite(meanY)) meanY = (region[1] + region[3]) / 2;
-	const sdX = 0.1 / (influence * influence) * (region[2] - region[0]);
-	const sdY = 0.1 / (influence * influence) * (region[3] - region[1]);
-	let u = 0,
-		v = 0;
-	while (u === 0) u = Math.random();
-	while (v === 0) v = Math.random();
-	let x = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
-	let y = Math.sqrt(-2.0 * Math.log(u)) * Math.sin(2.0 * Math.PI * v);
-	x = meanX + x * sdX;
-	y = meanY + y * sdY;
-	if (x < region[0] || x > region[2] || y < region[1] || y > region[3]) {
-		return getRegionBiasRnd2(region, pointBias, influence * 2);
+	const r0 = Number(region[0]);
+	const r1 = Number(region[1]);
+	const r2 = Number(region[2]);
+	const r3 = Number(region[3]);
+	const minX = Math.min(r0, r2);
+	const maxX = Math.max(r0, r2);
+	const minY = Math.min(r1, r3);
+	const maxY = Math.max(r1, r3);
+	if (!isFinite(minX) || !isFinite(maxX) || !isFinite(minY) || !isFinite(maxY)) {
+		return [0, 0];
 	}
-	return [x, y];
+	if (minX === maxX && minY === maxY) {
+		return [minX, minY];
+	}
+
+	let [meanX, meanY] = Array.isArray(pointBias) ? pointBias : [NaN, NaN];
+	meanX = Number(meanX);
+	meanY = Number(meanY);
+	// 防御：均值不是有限数或越界时约束回区间内，避免 NaN 或出界死递归。
+	meanX = isFinite(meanX) ? Math.max(minX, Math.min(maxX, meanX)) : (minX + maxX) / 2;
+	meanY = isFinite(meanY) ? Math.max(minY, Math.min(maxY, meanY)) : (minY + maxY) / 2;
+
+	let curInfluence = (typeof influence === 'number' && isFinite(influence) && influence > 0) ? influence : 1;
+	let lastX = meanX;
+	let lastY = meanY;
+	for (let attempt = 0; attempt < 16; attempt++) {
+		const sdX = 0.1 / (curInfluence * curInfluence) * (maxX - minX);
+		const sdY = 0.1 / (curInfluence * curInfluence) * (maxY - minY);
+		let u = 0;
+		let v = 0;
+		while (u === 0) u = Math.random();
+		while (v === 0) v = Math.random();
+		const zx = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+		const zy = Math.sqrt(-2.0 * Math.log(u)) * Math.sin(2.0 * Math.PI * v);
+		const x = meanX + zx * sdX;
+		const y = meanY + zy * sdY;
+		lastX = x;
+		lastY = y;
+		if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
+			return [x, y];
+		}
+		curInfluence *= 2;
+	}
+	return [
+		Math.max(minX, Math.min(maxX, lastX)),
+		Math.max(minY, Math.min(maxY, lastY))
+	];
 }
 
 /**
@@ -385,117 +443,6 @@ export function doPush(thisScript: Script, options: {
 	}
 }
 
-/**
- * 发起消息推送
- * @param {Script} thisScript
- * @param options
- */
-export function doPushBak(thisScript: Script, options: {
-	text: string,
-	before?: () => void,
-	after?: () => void
-}): void {
-	const storeSettings = storeCommon.get('settings', {});
-	if (storeSettings.push_type === '关闭推送') {
-		console.log('推送已关闭，不执行推送');
-		return;
-	}
-	if (storeSettings.push_type === 'oneBot' && !storeSettings.oneBot_url) {
-		console.error('未配置oneBot_url');
-		return;
-	} else if (storeSettings.push_type === 'Gotify' && !storeSettings.gotify_url) {
-		console.error('未配置gotify_url');
-		return;
-	} else if (storeSettings.push_type === 'pushplus' && !storeSettings.pushplus_token) {
-		console.error('未配置pushplus token');
-	}
-	try {
-		// 停止前不更新截图
-		// thisScript.keepScreen();
-		// 根据不同推送方式调整图片压缩率
-		let scale = 0.5;
-
-		switch (storeSettings.push_type) {
-			case 'pushplus':
-				scale = 0.05;
-				break;
-			case 'Gotify':
-				scale = 0.3;
-				break;
-			default:
-				scale = 0.5;
-		}
-		const bmp = scaleBmp(thisScript.helperBridge.helper.GetBitmap(), scale);
-		const baos = new java.io.ByteArrayOutputStream();
-		bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, baos);
-		baos.flush();
-		baos.close();
-		bmp.recycle();
-
-		const b64str = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP);
-		const data = [{
-			type: 'text',
-			data: storeSettings.msgPush_prefix
-		}, {
-			type: 'text',
-			data: options && options.text || ''
-		}, {
-			type: 'image',
-			data: b64str
-		}];
-		console.log('图片b64大小' + b64str.length);
-
-		// myToast('脚本即将停止，正在上传数据');
-		options && options.before && options.before();
-		let res;
-		// 上传
-		console.log('push_type', storeSettings.push_type)
-		if (storeSettings.push_type === 'oneBot') {
-			const removeBase64Prefix = (str: string) => str.replace(new RegExp('data:image/\\S+;base64,'), '');
-			const oneBotVersion = storeSettings.oneBot_version || '12';
-			const message = oneBotVersion !== '12' ? data.map(item => {
-				const { type, data } = item;
-				return type === 'text' ? data : `[CQ:image,file=base64://${removeBase64Prefix(data)}]`
-			}).join('') : data.map(item => {
-				const { type, data } = item;
-				return {
-					type,
-					data: {
-						[type === 'text' ? 'text' : 'file_id']: type === 'text' ? data : `base64://${removeBase64Prefix(data)}`
-					}
-				}
-			});
-			res = oneBotPush(storeSettings.oneBot_url, message)
-		} else if (storeSettings.push_type === 'Gotify') {
-			res = gotifyPush(`${storeSettings.gotify_url}?token=${storeSettings.gotify_user_token}`, {
-				title: storeSettings.msgPush_prefix,
-				priority: 8,    // 消息等级 https://github.com/gotify/android
-				extras: {
-					'client::display': {
-						contentType: 'text/markdown'    //  将message标记为markdown
-					}
-				},
-				message: `${options.text}  \n  ![](data:image/png;base64,${b64str})`
-			});
-		} else if (storeSettings.push_type === 'pushplus') {
-			res = pushplusPush({
-				token: storeSettings.pushplus_token,
-				title: `${storeSettings.msgPush_prefix} ASSTTYYS消息通知`,
-				content: `<p>${options.text}</p><img src="data:image/png;base64,${b64str}" />`
-			})
-		}
-		console.log(res.body.string());
-		// myToast(`提交推送响应内容：${res.body.string()}`);
-		myToast('推送成功!');
-		options && options.after && options.after();
-	} catch (e) {
-		myToast(`提交推送发生了错误：${e}`);
-		console.error($debug.getStackTrace(e));
-	}
-}
-
-
-
 export const mergeSchemeList = (savedSchemeList: IScheme[], innerSchemeList: IScheme[]) => {
 	const toMerge = [];
 	for (const innerScheme of innerSchemeList) {
@@ -539,25 +486,127 @@ export function isDebugPlayerRunning() {
 
 
 // 保存原始console方法
-const originalMethods = {};
+const originalMethods: Record<string, Function> = {};
 const proxyMethods = ['assert', 'log', 'print', 'debug', 'verbose', 'info', 'warn', 'error'];
 proxyMethods.forEach((method) => {
 	originalMethods[method] = console[method];
 });
+
+let remoteLogTimer: any = null;
+let remoteLogQueue: Array<{ t: number, m: string, d: string }> = [];
+let remoteLogFailCount = 0;
+let remoteLogPausedUntil = 0;
+let inRemoteLogHook = false;
+let activeRemoteLogUrl = '';
+
+function safeFormatLogArg(arg: any): string {
+	if (typeof arg === 'object' && arg !== null) {
+		try {
+			return JSON.stringify(arg);
+		} catch (_e) {
+			return String(arg);
+		}
+	}
+	return String(arg);
+}
+
+function restoreOriginalConsole(): void {
+	if (remoteLogTimer) {
+		clearTimeout(remoteLogTimer);
+		remoteLogTimer = null;
+	}
+	remoteLogQueue = [];
+	remoteLogFailCount = 0;
+	remoteLogPausedUntil = 0;
+	activeRemoteLogUrl = '';
+	proxyMethods.forEach((method) => {
+		if (originalMethods[method]) {
+			console[method] = originalMethods[method];
+		}
+	});
+}
+
+function recordRemoteLogFailure(): void {
+	remoteLogFailCount++;
+	if (remoteLogFailCount >= 5) {
+		remoteLogPausedUntil = Date.now() + 30000;
+		remoteLogQueue = [];
+		if (originalMethods.warn) {
+			originalMethods.warn.call(console, '[remote_log] 连续失败 5 次，暂停远程上报 30 秒');
+		}
+	}
+}
+
+function flushRemoteLogs(): void {
+	if (remoteLogTimer) {
+		clearTimeout(remoteLogTimer);
+		remoteLogTimer = null;
+	}
+	if (!activeRemoteLogUrl || remoteLogQueue.length === 0) return;
+	if (Date.now() < remoteLogPausedUntil) {
+		remoteLogQueue = [];
+		return;
+	}
+	const batch = remoteLogQueue.splice(0, 50);
+	const payload = batch.length === 1
+		? { t: batch[0].t, m: batch[0].m, d: batch[0].d }
+		: {
+			t: batch[batch.length - 1].t,
+			m: batch[0].m,
+			d: batch.map(item => `[${item.m}] ${item.d}`).join('\n')
+		};
+	const targetUrl = `${activeRemoteLogUrl}/___dev_log`;
+	inRemoteLogHook = true;
+	try {
+		// @ts-expect-error d.ts文件问题
+		http.postJson(targetUrl, payload, (res, err) => {
+			if (err || (res && res.statusCode >= 400)) {
+				recordRemoteLogFailure();
+			} else {
+				remoteLogFailCount = 0;
+			}
+		});
+	} catch (_e) {
+		recordRemoteLogFailure();
+	} finally {
+		inRemoteLogHook = false;
+	}
+	if (remoteLogQueue.length > 0 && Date.now() >= remoteLogPausedUntil) {
+		remoteLogTimer = setTimeout(flushRemoteLogs, 50);
+	}
+}
+
 export function doInitHookConsoleLog(remoteUrl: string) {
+	restoreOriginalConsole();
+	const trimmed = remoteUrl ? String(remoteUrl).trim() : '';
+	if (!trimmed) {
+		return;
+	}
+	const baseUrl = trimmed.replace(/\/+$/, '');
 	// 初始化时尝试调用远程日志，如果远程日志调用失败，则不做任何处理
 	try {
-		http.postJson(`${remoteUrl}/___dev_log`, {
-			// @ts-expect-error d.ts文件问题
+		const initPayload = {
 			t: new Date().getTime(),
 			m: 'I',
 			d: '远程日志初始化成功'
-		}, () => { });
+		};
+		// @ts-expect-error d.ts文件问题
+		http.postJson(`${baseUrl}/___dev_log`, initPayload, (res, err) => {
+			if (err || (res && res.statusCode >= 400)) {
+				recordRemoteLogFailure();
+			}
+		});
 	} catch (e) {
-		toastLog('远程日志服务调用报错，请检查远程日志服务状态');
+		if (originalMethods.error) {
+			originalMethods.error.call(console, '远程日志服务调用报错，请检查远程日志服务状态', e);
+		}
+		if (typeof toast === 'function') {
+			toast('远程日志服务调用报错，请检查远程日志服务状态');
+		}
 		return;
 	}
 
+	activeRemoteLogUrl = baseUrl;
 
 	const mMap = {
 		'assert': 'A',
@@ -571,21 +620,34 @@ export function doInitHookConsoleLog(remoteUrl: string) {
 	};
 
 	proxyMethods.forEach((method) => {
-		console[method] = (...args: any) => {
-			// 先调用服务器API，忽略远程调用的报错
-			try {
-				http.postJson(`${remoteUrl}/___dev_log`, {
-					// @ts-expect-error d.ts文件问题
-					t: new Date().getTime(),
-					m: mMap[method],
-					d: args.map(arg => (typeof arg === 'object' ? JSON.stringify(arg) : arg)).join(' ')
-				}, () => { });
-			} catch (e) {
-				// nothing
-				toastLog('远程日志服务调用报错，请检查远程日志服务状态');
+		console[method] = (...args: any[]) => {
+			if (originalMethods[method]) {
+				originalMethods[method].apply(console, args);
 			}
-			// 再调用原始的console方法
-			originalMethods[method].apply(console, args);
+			if (inRemoteLogHook || !activeRemoteLogUrl) return;
+			if (Date.now() < remoteLogPausedUntil) return;
+			let shouldFlushNow = false;
+			inRemoteLogHook = true;
+			try {
+				if (remoteLogQueue.length >= 200) {
+					remoteLogQueue.shift();
+				}
+				remoteLogQueue.push({
+					t: Date.now(),
+					m: mMap[method] || 'D',
+					d: args.map(safeFormatLogArg).join(' ')
+				});
+				if (remoteLogQueue.length >= 20) {
+					shouldFlushNow = true;
+				} else if (!remoteLogTimer) {
+					remoteLogTimer = setTimeout(flushRemoteLogs, 500);
+				}
+			} finally {
+				inRemoteLogHook = false;
+			}
+			if (shouldFlushNow) {
+				flushRemoteLogs();
+			}
 		};
 	});
 }

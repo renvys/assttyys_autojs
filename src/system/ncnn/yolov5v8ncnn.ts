@@ -1,12 +1,14 @@
 
 
-runtime.images.initOpenCvIfNeeded();
-importClass('org.opencv.imgproc.Imgproc');
-importClass('org.opencv.imgcodecs.Imgcodecs');
-importClass('org.opencv.core.Point');
-importClass('org.opencv.core.Scalar');
-
 const ncnnPath = '/sdcard/assttyys/ncnn';
+
+let openCvInitialized = false;
+function ensureOpenCvInitialized() {
+	if (!openCvInitialized) {
+		runtime.images.initOpenCvIfNeeded();
+		openCvInitialized = true;
+	}
+}
 
 function getCurrAbi() {
 	const abis = android.os.Build.SUPPORTED_ABIS;
@@ -26,6 +28,7 @@ const _s = {
 	labels: ['buff-DengLong', 'buff-DongJie', 'buff-DouZiHuoQu', 'buff-GaiLvUP', 'buff-GuiWang', 'buff-HaoYouGaiLvUP', 'buff-JiaSuSaDou', 'buff-JianSu', 'g-BiAnHuaGua', 'g-CiMuGua', 'g-DaTianGouGua', 'g-HuaNiaoJuanGua', 'g-HuangChuanGua', 'g-HuangGua', 'g-HuiYeJiGua', 'g-JiuTunGua', 'g-QingXingDengGua', 'g-XiaoLuNanGua', 'g-XueTongZiGua', 'g-YanMoGua', 'g-YaoDaoJiGua', 'g-YiMuLianGua', 'g-YuZaoQianGua', 'g-YuZhuanJinGua', 'n-ChiShe', 'n-DaoMuXiaoGui', 'n-DengLongGui', 'n-JiShengHun', 'n-TangZhiSanYao', 'n-TiDengXiaoSeng', 'n-TianXieGuiChi', 'n-TianXieGuiHuang', 'n-TianXieGuiLv', 'n-TianXieGuiQing', 'n-TuBi', 'n-ZhouShen', 'r-BingYong', 'r-ChongShi', 'r-ChouShiZhiNv', 'r-DuYanXiaoSeng', 'r-EGui', 'r-GouChang', 'r-GuLongHuo', 'r-GuanHu', 'r-HeTong', 'r-HuDieJing', 'r-JiaoTu', 'r-JiuMingMao', 'r-Jue', 'r-LiMao', 'r-LiYuJing', 'r-QingWaCiQi', 'r-SanWeiHu', 'r-ShanTong', 'r-ShanTu', 'r-ShiFaGui', 'r-ShouWu', 'r-TiaoTiaoDiDi', 'r-TiaoTiaoMeiMei', 'r-TieShu', 'r-TongNan', 'r-TongNv', 'r-WuGuShi', 'r-WuShiZhiLing', 'r-XiaoXiuZhiShou', 'r-YaTianGou', 'r-YingCao', 'r-YingE', 'r-YuNv', 'r-ZuoFuTongZi', 'sp-ChanBingXueNv', 'sp-ChiYingYaoDaoJi', 'sp-ChuLingShanFeng', 'sp-DaYeMoTianYanMo', 'sp-FangYuanYuanJieShen', 'sp-FuGuQingJi', 'sp-FuShiQingXingDeng', 'sp-GuiWangJiuTunTongZi', 'sp-HuiShiHuaNiaoJuan', 'sp-LianYuCiMuTongZi', 'sp-LiuGuangZhuiYueShen', 'sp-MengXunShanTu', 'sp-ShaoYuDaTianGou', 'sp-XiuLuoGuiTongWan', 'sp-XunSenXiaoLuNan', 'sp-YuYuanBoRe', 'sr-BaiLang', 'sr-BaiMuGui', 'sr-BaiTongZi', 'sr-BoRe', 'sr-ChuanYuan', 'sr-DaoRenShen', 'sr-FenPoPo', 'sr-FengHuangHuo', 'sr-FengLi', 'sr-GuHuoNiao', 'sr-GuiNvHongYe', 'sr-GuiShiBai', 'sr-HaiFangZhu', 'sr-HeiTongZi', 'sr-HuaJing', 'sr-HuiBiShou', 'sr-HuiMingDeng', 'sr-JiaLouLuo', 'sr-JinYuJi', 'sr-JiuCiLiang', 'sr-KuiLeiShi', 'sr-LianYou', 'sr-LingHaiDie', 'sr-LuoXinFu', 'sr-MaoZhangGui', 'sr-MengPo', 'sr-PanGuan', 'sr-QingFangZhu', 'sr-QingJi', 'sr-QuanShen', 'sr-RuLianShi', 'sr-RuNeiQue', 'sr-ShiMengMo', 'sr-ShuWeng', 'sr-TaoHuaYao', 'sr-TianNiMei', 'sr-TiaoTiaoGeGe', 'sr-XiXueJi', 'sr-XiaZhongShaoNv', 'sr-XiaoSongWan', 'sr-XieJi', 'sr-XieNv', 'sr-XingXiongTongZi', 'sr-XueNv', 'sr-Xun', 'sr-YanYanLuo', 'sr-YaoHu', 'sr-YaoQinShi', 'sr-YeCha', 'sr-Yi', 'sr-YiFanMuMian', 'sr-YiJinZhenTian', 'sr-YiXiGong', 'sr-YingHuaYao', 'sr-YuJuChong', 'sr-Zhen', 'sr-ZhiWu', 'sr-ZhuiYueShen', 'ssr-BaQiDaShe', 'ssr-BaiZangZhu', 'ssr-BiAnHua', 'ssr-BuJianYue', 'ssr-BuZhiHuo', 'ssr-DaTianGou', 'ssr-DiShiTian', 'ssr-GuiTongWan', 'ssr-Huang', 'ssr-HuangChuanZhiZhu', 'ssr-HuiYeJi', 'ssr-KongQueMingWang', 'ssr-LingLuYuQian', 'ssr-MianLingQi', 'ssr-ShanFeng', 'ssr-ShiLing', 'ssr-XuZuoZhiNan', 'ssr-XueTongZi', 'ssr-XunXiangXing', 'ssr-YanMo', 'ssr-YiMuLian', 'ssr-YiXieNaMei', 'ssr-YuZaoQian', 'ssr-YuanJieShen', 'ssr-YueDu', 'ssr-YunWaiJing', 'status-DongJie', 'status-GaiLvUP', 'status-HaoYouGaiLvUP', 'status-JiaSuSaDou', 'status-JianSu'],
 
 	yolov5: function (model, target_size) {
+		ensureOpenCvInitialized();
 		const ncnnParam = ncnnPath + '/model/' + model + '.param';
 		const ncnnBin = ncnnPath + '/model/' + model + '.bin';
 		const dexPath = ncnnPath + '/dex/mengxin_yolov8ncnn.dex';

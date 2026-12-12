@@ -45,13 +45,18 @@ export class Script {
 	runFDate: Date; // 总启动时间，切换方案不重置
 	currentDate: Date; // 最近一次功能执行时间
 	lastFuncDateTime: Date; // 上次功能执行时间
-	ocrDetector: IOcrDetector; // yunxi的ocr
+	ocrDetector: IOcrDetector; // ocr检测器实例
 	ocr: IOcr;
+	cachedOcrType: string | null;
+	ocrPrepareFailAt: number;
 	helperBridge: IhelperBridge; // IhelperBridge;
 	job: Job;
 	schedule: typeof schedule;
 	ncnnBgyx = ncnnBgyx;
 	isPause: boolean;
+	runSeq: number;
+	stoppingThread: any;
+	rerunPendingTimer: any;
 
 	/**
 	 * 运行次数，下标为funcList中的id，值为这个func成功执行的次数；
@@ -92,6 +97,9 @@ export class Script {
 
 	constructor() {
 		this.runThread = null;
+		this.runSeq = 0;
+		this.stoppingThread = null;
+		this.rerunPendingTimer = null;
 		this.runCallback = null;
 		this.stopCallback = null;
 		this.scheme = null;
@@ -106,6 +114,9 @@ export class Script {
 		this.currentDate = null;
 		this.lastFuncDateTime = null;
 		this.ocrDetector = null;
+		this.ocr = null;
+		this.cachedOcrType = null;
+		this.ocrPrepareFailAt = 0;
 		this.runtimeParams = null;
 
 		this.runTimes = {};
@@ -128,20 +139,44 @@ export class Script {
 		this.schedule = schedule;
 	}
 
+	invalidateOcrCache(): void {
+		this.cachedOcrType = null;
+		this.ocrPrepareFailAt = 0;
+	}
+
 	initOcrIfNeeded() {
-		const storeSettings = storeCommon.get('settings', {});
-		if (!this.ocrDetector || storeSettings.ocrType !== this.ocr.typeName) {
-			if (storeSettings.ocrType === 'MlkitOcr') {
-				this.ocrDetector = mlkitOcr.prepare();
-				this.ocr = mlkitOcr;
-			} else if (storeSettings.ocrType === 'MlkitOcr2') {
-				this.ocrDetector = mlkitOcr2.prepare();
-				this.ocr = mlkitOcr2;
-			} else if (storeSettings.ocrType === 'YunxiOcr') {
-				this.ocrDetector = yunxiOcr.prepare();
-				this.ocr = yunxiOcr;
+		if (!this.cachedOcrType) {
+			const storeSettings = storeCommon.get('settings', {});
+			this.cachedOcrType = storeSettings.ocrType || 'MlkitOcr';
+		}
+		if (this.ocr && this.ocrDetector && this.cachedOcrType === this.ocr.typeName) {
+			return;
+		}
+		if (this.ocr && this.ocr.typeName === this.cachedOcrType && !this.ocrDetector && this.ocrPrepareFailAt > 0 && Date.now() - this.ocrPrepareFailAt < 5000) {
+			return;
+		}
+		if (this.ocrDetector && typeof (this.ocrDetector as any).destroy === 'function') {
+			try {
+				(this.ocrDetector as any).destroy();
+			} catch (e) {
+				console.error('[script] 释放旧 OCR detector 失败:', e);
 			}
 		}
+		let targetOcr: IOcr = null;
+		if (this.cachedOcrType === 'MlkitOcr') {
+			targetOcr = mlkitOcr;
+		} else if (this.cachedOcrType === 'MlkitOcr2') {
+			targetOcr = mlkitOcr2;
+		} else if (this.cachedOcrType === 'YunxiOcr') {
+			targetOcr = yunxiOcr;
+		} else {
+			console.warn(`[script] 未知 ocrType=${this.cachedOcrType}，回退至 MlkitOcr`);
+			this.cachedOcrType = 'MlkitOcr';
+			targetOcr = mlkitOcr;
+		}
+		this.ocr = targetOcr;
+		this.ocrDetector = targetOcr.prepare();
+		this.ocrPrepareFailAt = this.ocrDetector ? 0 : Date.now();
 	}
 
 	// 获取ocr对象，重复调用仅在第一次进行实例化
@@ -157,23 +192,29 @@ export class Script {
 
 	findText(text: string, timeout: number, region: Array<number>, textMatchMode: string): Array<OcrResult> {
 		this.initOcrIfNeeded();
-		return this.getOcr().findText(function () {
-			script.keepScreen(); // 更新图片
-			return script.helperBridge.helper.GetBitmap(); // 返回bmp
+		const ocr = this.getOcr();
+		if (!ocr || !this.ocrDetector) return [];
+		const self = this;
+		return ocr.findText(function () {
+			self.keepScreen(); // 更新图片
+			return self.helperBridge.helper.GetBitmap(); // 返回bmp
 		}, text, timeout, region, textMatchMode);
 	}
 
 	findNum(timeout: number, region: Array<number>): Array<OcrResult> {
 		this.initOcrIfNeeded();
-		return this.getOcr().findText(function () {
-			script.keepScreen(); // 更新图片
-			return script.helperBridge.helper.GetBitmap(); // 返回bmp
-		}, '\\d+', timeout, region, '包含').filter(item => {
+		const ocr = this.getOcr();
+		if (!ocr || !this.ocrDetector) return [];
+		const self = this;
+		return ocr.findText(function () {
+			self.keepScreen(); // 更新图片
+			return self.helperBridge.helper.GetBitmap(); // 返回bmp
+		}, '\\d+', timeout, region, '包含').map(item => {
 			item.label = item.label
 				.replace(/[sS]/g, '5')
 				.replace(/[oO]/g, '0')
 				.replace(/[zZ]/g, '2');
-			return item
+			return item;
 		});
 	}
 
@@ -182,6 +223,8 @@ export class Script {
 	 */
 	findTextWithCompareColor(text: string, timeout: number, region: Array<number>, textMatchMode: string, currFunc: IFunc): Array<OcrResult> {
 		this.initOcrIfNeeded();
+		const ocr = this.getOcr();
+		if (!ocr || !this.ocrDetector) return [];
 		const self = this;
 		const startTime = new Date().getTime();
 		// eslint-disable-next-line no-constant-condition
@@ -190,7 +233,7 @@ export class Script {
 			if (!this.oper(currFunc)) return [];
 
 			// 超时时间设置为0，表示找一次就行，由外部手工控制循环
-			const result = this.getOcr().findText(function () {
+			const result = ocr.findText(function () {
 				self.keepScreen(); // 更新图片
 				return self.helperBridge.helper.GetBitmap(); // 返回bmp
 			}, text, 0, region, textMatchMode);
@@ -209,7 +252,9 @@ export class Script {
 
 	findTextByOcrResult(text: string, ocrResult: Array<OcrResult>, textMatchMode: string, similarityRatio?: number): Array<OcrResult> {
 		this.initOcrIfNeeded();
-		return this.getOcr().findTextByOcrResult(text, ocrResult, textMatchMode, similarityRatio);
+		const ocr = this.getOcr();
+		if (!ocr) return [];
+		return ocr.findTextByOcrResult(text, ocrResult, textMatchMode, similarityRatio);
 	}
 
 	/**
@@ -358,24 +403,42 @@ export class Script {
 			return;
 		}
 
-		const thisMultiFindColor = {};
-		for (const key in multiFindColors) {
-			thisMultiFindColor[key] = {
-				region: [0, 0, width, height],
-				desc: []
-			};
-			for (const desc of multiFindColors[key].desc) {
-				thisMultiFindColor[key].desc.push(this.helperBridge.helper.GetFindColorArray(desc[0], desc[1], desc[2]));
-			}
-			if (multiFindColors[key].region) {
-				const sr = this.helperBridge.getHelper(multiFindColors[key].region[1], multiFindColors[key].region[2]).GetPoint(multiFindColors[key].region[3], multiFindColors[key].region[4], multiFindColors[key].region[0]);
-				const er = this.helperBridge.getHelper(multiFindColors[key].region[1], multiFindColors[key].region[2]).GetPoint(multiFindColors[key].region[5], multiFindColors[key].region[6], multiFindColors[key].region[0]);
-				thisMultiFindColor[key].region = [sr.x, sr.y, er.x, er.y];
-			}
-			if (multiFindColors[key].similar) {
-				thisMultiFindColor[key].similar = multiFindColors[key].similar;
-			}
-		}
+		const thisMultiFindColor: any = {};
+		const self = this;
+		const registerLazyKey = (key: string) => {
+			Object.defineProperty(thisMultiFindColor, key, {
+				enumerable: true,
+				configurable: true,
+				get() {
+					const origin = multiFindColors[key];
+					const converted: any = {
+						region: [0, 0, width, height],
+						desc: []
+					};
+					for (let i = 0; i < origin.desc.length; i++) {
+						const desc = origin.desc[i];
+						converted.desc.push(self.helperBridge.helper.GetFindColorArray(desc[0], desc[1], desc[2]));
+					}
+					if (origin.region) {
+						const regionHelper = self.helperBridge.getHelper(origin.region[1], origin.region[2]);
+						const sr = regionHelper.GetPoint(origin.region[3], origin.region[4], origin.region[0]);
+						const er = regionHelper.GetPoint(origin.region[5], origin.region[6], origin.region[0]);
+						converted.region = [sr.x, sr.y, er.x, er.y];
+					}
+					if (origin.similar) {
+						converted.similar = origin.similar;
+					}
+					Object.defineProperty(thisMultiFindColor, key, {
+						value: converted,
+						enumerable: true,
+						configurable: true,
+						writable: true
+					});
+					return converted;
+				}
+			});
+		};
+		Object.keys(multiFindColors).forEach(registerLazyKey);
 		this.multiFindColorsCache[cacheKey] = thisMultiFindColor;
 		this.multiFindColors = thisMultiFindColor;
 	}
@@ -574,9 +637,15 @@ export class Script {
 	 * @returns
 	 */
 	_run(job?: Job): void {
-		if (this.runThread) return;
+		if (this.runThread) {
+			if (typeof this.runThread.isAlive !== 'function' || this.runThread.isAlive()) return;
+			this.runThread = null;
+		}
 		const self = this;
 		try {
+			if (!this.isPause) {
+				this.invalidateOcrCache();
+			}
 			this.initFuncList();
 			this.initMultiFindColors();
 			this.currentDate = new Date();
@@ -620,11 +689,13 @@ export class Script {
 		// img.saveTo('/sdcard/testimg.png');
 		// img.recycle();
 		// test end
+		const myRunSeq = ++this.runSeq;
 		const runThread = threads.start(function () {
 			try {
 				const perfDebug = isD6DebugMode();
 				// eslint-disable-next-line no-constant-condition
 				while (true) {
+					if (myRunSeq !== self.runSeq) break;
 					const loopStart = perfDebug ? Date.now() : 0;
 					self.keepScreen(false);
 					if (perfDebug) {
@@ -636,6 +707,7 @@ export class Script {
 						}
 					}
 					for (let i = 0; i < self.scheme.funcList.length; i++) {
+						if (myRunSeq !== self.runSeq) break;
 						const funcStart = perfDebug ? Date.now() : 0;
 						const handled = self.oper(self.scheme.funcList[i], undefined);
 						if (perfDebug) {
@@ -651,6 +723,7 @@ export class Script {
 							break;
 						}
 					}
+					if (myRunSeq !== self.runSeq) break;
 					if (perfDebug) {
 						const loopCost = Date.now() - loopStart;
 						if (loopCost >= 200) {
@@ -662,21 +735,38 @@ export class Script {
 					sleep(+self.scheme.commonConfig.loopDelay);
 				}
 			} catch (e) {
-				self.runThread = null;
 				if (e.toString().indexOf('com.stardust.autojs.runtime.exception.ScriptInterruptedException') === -1) {
 					console.error($debug.getStackTrace(e));
 				}
-				if (typeof self.stopCallback === 'function') {
-					self.stopCallback();
+				if (myRunSeq === self.runSeq) {
+					self.runThread = null;
+					if (typeof self.stopCallback === 'function') {
+						self.stopCallback();
+					}
+					if (self.job) {
+						self.job.doDone();
+					}
 				}
-				if (self.job) {
-					self.job.doDone();
+			} finally {
+				if (self.stoppingThread === runThread) {
+					self.stoppingThread = null;
+				}
+				if (myRunSeq === self.runSeq && self.runThread === runThread) {
+					self.runThread = null;
 				}
 			}
 		});
-		this.runThread = runThread;
-		if (typeof this.runCallback === 'function') {
-			this.runCallback();
+		if (this.runSeq === myRunSeq) {
+			this.runThread = runThread;
+			if (typeof this.runCallback === 'function') {
+				this.runCallback();
+			}
+		} else {
+			try {
+				runThread.interrupt();
+			} catch (_e) {
+				/* ignore */
+			}
 		}
 	}
 
@@ -742,11 +832,16 @@ export class Script {
 	 * 停止脚本，内部接口
 	 */
 	_stop(flag?: boolean) {
-		if (null !== this.runThread) {
+		if (this.rerunPendingTimer) {
+			clearTimeout(this.rerunPendingTimer);
+			this.rerunPendingTimer = null;
+		}
+		this.runSeq++;
+		if (null !== this.runThread || null !== this.stoppingThread) {
 			if (typeof this.stopCallback === 'function') {
 				this.stopCallback();
 			}
-			if (!flag && !script.isPause) {
+			if (!flag && !this.isPause) {
 				this.schemeHistory = [];
 				this.runFDate = null; // 停止后重置总启动时间
 			}
@@ -754,9 +849,47 @@ export class Script {
 			if (!flag && this.job && !this.isPause) {
 				this.job.doDone();
 			}
-			this.runThread && this.runThread.interrupt();
+			if (this.runThread) {
+				const prevThread = this.runThread;
+				this.stoppingThread = prevThread;
+				this.runThread = null;
+				try {
+					prevThread.interrupt();
+				} catch (e) {
+					console.error('[script] 中断脚本线程失败:', e);
+				}
+			}
 		}
 		this.runThread = null;
+	}
+
+	_rerunAfterStop(flag: boolean, job?: Job): void {
+		this._stop(flag);
+		const expectedSeq = this.runSeq;
+		const deadline = Date.now() + 3000;
+		const pollAndStart = () => {
+			this.rerunPendingTimer = null;
+			if (this.runSeq !== expectedSeq) return;
+			const prev = this.stoppingThread;
+			const alive = !!(prev && typeof prev.isAlive === 'function' && prev.isAlive());
+			if (alive) {
+				if (Date.now() < deadline) {
+					this.rerunPendingTimer = setTimeout(pollAndStart, 30);
+					return;
+				}
+				console.warn('[script] 等待旧脚本线程退出超时，尝试再次中断后重启');
+				try {
+					prev.interrupt();
+				} catch (_e) {
+					/* ignore */
+				}
+			}
+			if (this.stoppingThread === prev) {
+				this.stoppingThread = null;
+			}
+			this._run(job);
+		};
+		this.rerunPendingTimer = setTimeout(pollAndStart, 30);
 	}
 
 	/**
@@ -819,10 +952,7 @@ export class Script {
 	}
 
 	rerunWithJob(job: Job): void {
-		this._stop();
-		setTimeout(() => {
-			this._run(job);
-		}, 510);
+		this._rerunAfterStop(false, job);
 	}
 
 	// 暂停
@@ -1026,21 +1156,21 @@ export class Script {
 	}
 
 	regionClick(oper, baseSleep?: number, randomSleep?: number) {
-		baseSleep = baseSleep || Math.floor(this.scheme.commonConfig.afterClickDelayBase as number || 0);
-		randomSleep = randomSleep || Math.floor(this.scheme.commonConfig.afterClickDelayRandom as number || 0)
-		this.helperBridge.regionClick(oper, baseSleep, randomSleep);
+		const actualBase = baseSleep !== undefined ? baseSleep : Math.floor(this.scheme.commonConfig.afterClickDelayBase as number || 0);
+		const actualRandom = randomSleep !== undefined ? randomSleep : Math.floor(this.scheme.commonConfig.afterClickDelayRandom as number || 0);
+		this.helperBridge.regionClick(oper, actualBase, actualRandom);
 	}
 
 	regionSwipe(operSrc, operDest, duration, baseSleep?, randomSleep?) {
-		baseSleep = baseSleep || this.scheme.commonConfig.afterClickDelayBase || 0;
-		randomSleep = randomSleep || this.scheme.commonConfig.afterClickDelayRandom || 0
-		this.helperBridge.regionSwipe(operSrc, operDest, duration, baseSleep, randomSleep);
+		const actualBase = baseSleep !== undefined ? baseSleep : (this.scheme.commonConfig.afterClickDelayBase || 0);
+		const actualRandom = randomSleep !== undefined ? randomSleep : (this.scheme.commonConfig.afterClickDelayRandom || 0);
+		this.helperBridge.regionSwipe(operSrc, operDest, duration, actualBase, actualRandom);
 	}
 
 	regionBezierSwipe(operSrc, operDest, duration, baseSleep?, randomSleep?, type?) {
-		baseSleep = baseSleep || this.scheme.commonConfig.afterClickDelayBase || 0;
-		randomSleep = randomSleep || this.scheme.commonConfig.afterClickDelayRandom || 0
-		this.helperBridge.regionBezierSwipe(operSrc, operDest, duration, baseSleep, randomSleep, type)
+		const actualBase = baseSleep !== undefined ? baseSleep : (this.scheme.commonConfig.afterClickDelayBase || 0);
+		const actualRandom = randomSleep !== undefined ? randomSleep : (this.scheme.commonConfig.afterClickDelayRandom || 0);
+		this.helperBridge.regionBezierSwipe(operSrc, operDest, duration, actualBase, actualRandom, type);
 	}
 
 	parseName(input: string): string[] {
@@ -1067,10 +1197,11 @@ events.broadcast.on('SCRIPT_RUN', () => {
 });
 
 events.broadcast.on('SCRIPT_RERUN', () => {
-	script._stop(true);
-	setTimeout(() => {
-		script._run(script.job);
-	}, 510);
+	script._rerunAfterStop(true, script.job);
+});
+
+events.broadcast.on('SETTINGS_OCR_CHANGED', () => {
+	script.invalidateOcrCache();
 });
 
 export default script;

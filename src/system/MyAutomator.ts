@@ -14,54 +14,145 @@ export interface IMyAutomator {
 	press(x: number, y: number, delay: number): void;
 	swipe(x0: number, y0: number, x1: number, y1: number, delay: number): void;
 	regionBezierSwipe(transedOperS: Array<number>, transedOperE: Array<number>, duration: Array<number>, baseSleep: number, randomSleep: number, type?: number): void;
+	destroy?(): void;
 }
+
+const TAP_TYPE_MAP: Record<string, number> = {
+	'无障碍': 0,
+	'RootAutomator': 1,
+	'Shell': 2,
+	'Root': 3,
+};
 
 class MyAutomator implements IMyAutomator {
 	tapType: number;
 	dirctionReverse: boolean;
 	RA: any;
 	shell: any;
+	raInitializing: boolean = false;
+	cachedRealHeight: number | null = null;
 
-	setTapType(tapType: 0 | 1 | 2 | 3): void {
-		this.tapType = { '无障碍': 0, 'RootAutomator': 1, 'Shell': 2, 'Root': 3 }[tapType]; // 0 无障碍， 1 RootAutomator， 2 Shell， 3 普通Root
-		console.log(`修改automator：${tapType}：${this.tapType}`);
+	private getRealHeightPixels(): number {
+		if (this.cachedRealHeight === null) {
+			const dm = context.getResources().getDisplayMetrics();
+			const wm = context.getSystemService(context.WINDOW_SERVICE);
+			wm.getDefaultDisplay().getRealMetrics(dm);
+			this.cachedRealHeight = dm.heightPixels;
+		}
+		return this.cachedRealHeight;
+	}
+
+	private releaseOldBackend(nextTapType: number): void {
+		if (nextTapType !== 1 && this.RA) {
+			try {
+				if (typeof this.RA.exit === 'function') {
+					this.RA.exit();
+				}
+			} catch (e) {
+				console.warn('[MyAutomator] 释放 RootAutomator 失败:', e);
+			}
+			this.RA = null;
+		}
+		if (nextTapType !== 2 && this.shell && this.shell !== myShell) {
+			try {
+				if (typeof this.shell.exit === 'function') {
+					this.shell.exit();
+				}
+			} catch (e) {
+				console.warn('[MyAutomator] 释放 Shell 失败:', e);
+			}
+			this.shell = null;
+		}
+	}
+
+	private initRootAutomator(): void {
+		if (this.RA || this.raInitializing) return;
+		this.raInitializing = true;
 		const self = this;
+		const thd = threads.start(function () {
+			try {
+				// @ts-expect-error d.ts文件问题
+				if (!self.RA) self.RA = new RootAutomator();
+			} catch (e) {
+				console.error('[MyAutomator] RootAutomator 初始化异常:', e);
+			} finally {
+				self.raInitializing = false;
+			}
+		});
+		// 5秒无响应直接杀死
+		setTimeout(() => {
+			if (thd.isAlive()) {
+				thd.interrupt();
+				self.raInitializing = false;
+				toastLog('RootAutomator初始化失败，可能是环境不支持');
+			}
+		}, 5000);
+	}
+
+	private ensureRootAutomatorReady(): boolean {
+		if (this.RA) return true;
+		if (this.raInitializing) {
+			const deadline = Date.now() + 500;
+			while (this.raInitializing && !this.RA && Date.now() < deadline) {
+				sleep(20);
+			}
+		}
+		if (this.RA) return true;
+		console.warn('[MyAutomator] RootAutomator 尚未就绪，跳过本次操作');
+		return false;
+	}
+
+	private ensureShellReady(): boolean {
+		if (this.shell) return true;
+		try {
+			// @ts-expect-error d.ts文件问题
+			this.shell = myShell || new Shell(true);
+		} catch (e) {
+			console.warn('[MyAutomator] Shell 初始化失败:', e);
+			this.shell = null;
+		}
+		return !!this.shell;
+	}
+
+	private applyTapType(tapType: number | string): void {
+		const nextTapType = typeof tapType === 'number' ? tapType : TAP_TYPE_MAP[tapType];
+		this.releaseOldBackend(nextTapType);
+		this.cachedRealHeight = null;
+		this.tapType = nextTapType; // 0 无障碍， 1 RootAutomator， 2 Shell， 3 普通Root
 		if (this.tapType == 0) {
 			// TODO
 		} else if (this.tapType == 1) {
-			const thd = threads.start(function () {
-				// @ts-expect-error d.ts文件问题
-				if (!self.RA) self.RA = new RootAutomator();
-			});
-			// 5秒无响应直接杀死
-			setTimeout(() => {
-				if (thd.isAlive()) {
-					thd.interrupt();
-					toastLog('RootAutomator初始化失败，可能是环境不支持');
-				}
-			}, 5000)
+			this.initRootAutomator();
 		} else if (this.tapType == 2) {
-			// @ts-expect-error d.ts文件问题
-			if (!this.shell) this.shell = new Shell(true);
+			this.ensureShellReady();
 		} else if (this.tapType == 3) {
 			// none
 		}
 	}
 
+	destroy(): void {
+		this.releaseOldBackend(-1);
+		this.cachedRealHeight = null;
+	}
+
+	setTapType(tapType: 0 | 1 | 2 | 3): void {
+		this.applyTapType(tapType);
+		console.log(`修改automator：${tapType}：${this.tapType}`);
+	}
+
 	press(x: number, y: number, delay: number): void {
 		if (this.dirctionReverse) {
-			const dm = context.getResources().getDisplayMetrics();
-			const wm = context.getSystemService(context.WINDOW_SERVICE);
-			wm.getDefaultDisplay().getRealMetrics(dm);
-			const tmpx = dm.heightPixels - y;
+			const tmpx = this.getRealHeightPixels() - y;
 			y = x;
 			x = tmpx;
 		}
 		if (this.tapType == 0) {
 			press(x, y, delay);
 		} else if (this.tapType == 1) {
+			if (!this.ensureRootAutomatorReady()) return;
 			this.RA.press(x, y, delay);
 		} else if (this.tapType == 2) {
+			if (!this.ensureShellReady()) return;
 			this.shell.execAndWaitFor('input swipe ' + x + ' ' + y + ' ' + x + ' ' + y + ' ' + delay);
 		} else if (this.tapType == 3) {
 			Tap(x, y); // 忽略点击时长, 官方不支持
@@ -70,13 +161,11 @@ class MyAutomator implements IMyAutomator {
 
 	swipe(x0: number, y0: number, x1: number, y1: number, delay: number): void {
 		if (this.dirctionReverse) {
-			const dm = context.getResources().getDisplayMetrics();
-			const wm = context.getSystemService(context.WINDOW_SERVICE);
-			wm.getDefaultDisplay().getRealMetrics(dm);
-			let tmpx = dm.heightPixels - y0;
+			const realHeight = this.getRealHeightPixels();
+			let tmpx = realHeight - y0;
 			y0 = x0;
 			x0 = tmpx;
-			tmpx = dm.heightPixels - y1;
+			tmpx = realHeight - y1;
 			y1 = x1;
 			x1 = tmpx;
 		}
@@ -85,9 +174,11 @@ class MyAutomator implements IMyAutomator {
 			// this.bezierSwiper.swipe(x0, y0, x1, y1, delay);
 			swipe(x0, y0, x1, y1, delay);
 		} else if (this.tapType == 1) {
+			if (!this.ensureRootAutomatorReady()) return;
 			// this.bezierSwiper.swipe(x0, y0, x1, y1, delay);
 			this.RA.swipe(x0, y0, x1, y1, delay);
 		} else if (this.tapType == 2) {
+			if (!this.ensureShellReady()) return;
 			this.shell.execAndWaitFor('input swipe ' + x0 + ' ' + y0 + ' ' + x1 + ' ' + y1 + ' ' + delay);
 		} else if (this.tapType == 3) {
 			Swipe(x0, y0, x1, y1, delay);
@@ -190,29 +281,12 @@ class MyAutomator implements IMyAutomator {
 	}
 
 	constructor(tapType: number, dirctionReverse?: boolean) {
-		const self = this;
-		this.tapType = { '无障碍': 0, 'RootAutomator': 1, 'Shell': 2, 'Root': 3 }[tapType]; // 0 无障碍， 1 RootAutomator， 2 Shell， 3 普通Root
 		console.log(`初始化automator：${tapType}`);
 		this.dirctionReverse = dirctionReverse;
-		if (this.tapType == 0) {
-			// TODO
-		} else if (this.tapType == 1) {
-			const thd = threads.start(function () {
-				// @ts-expect-error d.ts文件问题
-				self.RA = new RootAutomator();
-			});
-			// 5秒无响应直接杀死
-			setTimeout(() => {
-				if (thd.isAlive()) {
-					thd.interrupt();
-					toastLog('RootAutomator初始化失败，可能是环境不支持');
-				}
-			}, 5000)
-		} else if (this.tapType == 2) {
-			this.shell = myShell;
-		} else if (this.tapType == 3) {
-			// none
-		}
+		this.applyTapType(tapType);
+		events.on('exit', () => {
+			this.destroy();
+		});
 	}
 }
 
