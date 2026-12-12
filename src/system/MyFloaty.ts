@@ -4,6 +4,8 @@ import schemeDialog from '@/system/schemeDialog';
 import script from '@/system/script';
 import { showScheduleDialog } from '@/system/Schedule/scheduleDialog';
 import { storeCommon } from '@/system/Store/store';
+import { isDebugPlayerRunning } from '@/common/toolAuto';
+import { triggerDebugReload } from '@/system/debugReload';
 // import { myToast } from '@/common/toolAuto';
 
 /**
@@ -14,12 +16,15 @@ export class MyFloaty {
 	init() {
 		const storeSettings = storeCommon.get('settings', {});
 		const trueCount = storeSettings.defaultFloat.filter(item => item.referred === true).length;
+		const extraBtnCount = trueCount + (isDebugPlayerRunning() ? 1 : 0);
 		if (this.fb) return;
 		const self = this;
 		this.fb = new FloatButton();
 		this.fb.setMenuOpenAngle(180);
 		this.fb.setAllButtonSize(30);
-		if (trueCount > 1) {
+		if (extraBtnCount > 2) {
+			this.fb.setMenuRadius(46);
+		} else if (extraBtnCount > 1) {
 			this.fb.setMenuRadius(40);
 		} else {
 			this.fb.setMenuRadius(34);
@@ -151,6 +156,18 @@ export class MyFloaty {
 					showScheduleDialog();
 				});
 		}
+		if (isDebugPlayerRunning()) {
+			this.fb.addItem('DebugReload')
+				.setIcon('@drawable/ic_refresh_black_48dp')
+				.setTint('#FFFFFF')
+				.setColor('#2196F3')
+				.onClick((_view, _name) => {
+					triggerDebugReload({
+						onBeforeRestart: () => self.destroy(),
+					});
+					return false;
+				});
+		}
 		const pause = this.fb.addItem('Pause');
 		pause.toCheckbox(mUtil => {
 			// 未选中样式
@@ -178,24 +195,50 @@ export class MyFloaty {
 
 		script.setRunCallback(function () {
 			setTimeout(() => {
-				runStopItem.setChecked(true, true);
-				pause.setChecked(false, true);
-				self.fb.showItem('Pause');
+				if (!self.fb) return;
+				try {
+					runStopItem.setChecked(true, true);
+					pause.setChecked(false, true);
+					self.fb.showItem('Pause');
+				} catch (_e) {
+					// 忽略悬浮窗已销毁后的异常
+				}
 			}, 100);
 			ui.run(function () {
-				// @ts-expect-error d.ts文件问题
-				self.fb.getView('logo').setColorFilter(colors.argb(255, 0x08, 0xbc, 0x92));
+				if (!self.fb) return;
+				try {
+					const logoView = self.fb.getView('logo');
+					if (logoView) {
+						// @ts-expect-error d.ts文件问题
+						logoView.setColorFilter(colors.argb(255, 0x08, 0xbc, 0x92));
+					}
+				} catch (_e) {
+					// 忽略悬浮窗已销毁后的异常
+				}
 			});
 		});
 		script.setStopCallback(function () {
 			setTimeout(() => {
-				runStopItem.setChecked(false, true);
-				pause.setChecked(true, true);
-				if (!script.isPause) self.fb.hideItem('Pause');
+				if (!self.fb) return;
+				try {
+					runStopItem.setChecked(false, true);
+					pause.setChecked(true, true);
+					if (!script.isPause) self.fb.hideItem('Pause');
+				} catch (_e) {
+					// 忽略悬浮窗已销毁后的异常
+				}
 			}, 100);
 			ui.run(function () {
-				// @ts-expect-error d.ts文件问题
-				self.fb.getView('logo').setColorFilter(colors.argb(0, 0, 0, 0));
+				if (!self.fb) return;
+				try {
+					const logoView = self.fb.getView('logo');
+					if (logoView) {
+						// @ts-expect-error d.ts文件问题
+						logoView.setColorFilter(colors.argb(0, 0, 0, 0));
+					}
+				} catch (_e) {
+					// 忽略悬浮窗已销毁后的异常
+				}
 			});
 		});
 	}
@@ -223,6 +266,22 @@ export class MyFloaty {
 
 	thisPause() {
 		script.pause();
+	}
+
+	destroy() {
+		const fb = this.fb;
+		this.fb = null;
+		script.setRunCallback(null);
+		script.setStopCallback(() => {
+			// 悬浮窗已销毁
+		});
+		if (fb) {
+			try {
+				fb.close();
+			} catch (e) {
+				console.warn('关闭悬浮窗失败:', e);
+			}
+		}
 	}
 }
 

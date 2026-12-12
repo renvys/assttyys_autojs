@@ -22,8 +22,10 @@ function CreateRoundButtonView(name, mGlobal) {
             let value;
             view.setPadding(mGlobal.padding, mGlobal.padding, mGlobal.padding, mGlobal.padding);
             viewClickEvent = (notTrigger) => {
+                if (!mGlobal.isInit) return;
                 if (state != null) {
                     const flipState = () => {
+                        if (!mGlobal.isInit) return;
                         if (!mGlobal.state.anim) { // 动画锁解除
                             mGlobal.anim.stateChanged(state, items, view); // 播放动画
                             state = !state; // 翻转状态
@@ -36,23 +38,24 @@ function CreateRoundButtonView(name, mGlobal) {
                 if (!notTrigger) {
                     if (mEventAction == null) {
                         value = mGlobal.eventActions.item_click(view, tag, state);
-                        if (!value || value == undefined) {
+                        if ((!value || value == undefined) && mGlobal.isInit) {
                             mGlobal.state.menuOpen = false;
                         };
                     } else {
                         value = mEventAction(view, tag, state);
-                        if (!value || value == undefined) {
+                        if ((!value || value == undefined) && mGlobal.isInit) {
                             mGlobal.state.menuOpen = false;
                         };
                     }
                 }
-                if (mGlobal.time.autoCloseMenu != 0) {
+                if (mGlobal.isInit && mGlobal.time.autoCloseMenu != 0) {
                     if (mGlobal.timer != null) {
                         clearTimeout(mGlobal.timer);
                     }
                     mGlobal.timer = setTimeout(() => {
-                        mGlobal.state.menuOpen = false;
                         mGlobal.timer = null;
+                        if (!mGlobal.isInit) return;
+                        mGlobal.state.menuOpen = false;
                     }, mGlobal.time.autoCloseMenu);
                 }
             }

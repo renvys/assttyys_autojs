@@ -12,8 +12,44 @@ function Anim(gd) {
     let fb = gd;
     let data = fb.getConfig();
     let mAnimList = { left: [], right: [] };
-    let resources = resources = context.getResources();
+    let activeAnimators = [];
+    let resources = context.getResources();
     let status_bar_height = resources.getDimensionPixelSize(resources.getIdentifier("status_bar_height", "dimen", "android"));
+
+    function isAlive() {
+        return !!(data && data.isInit && fb.getWindow('menu') && fb.getWindow('logo'));
+    }
+
+    function removeTrackedAnimator(animator) {
+        const idx = activeAnimators.indexOf(animator);
+        if (idx !== -1) {
+            activeAnimators.splice(idx, 1);
+        }
+    }
+
+    function trackAnimator(animator) {
+        if (!animator) return animator;
+        activeAnimators.push(animator);
+        animator.addListener({
+            onAnimationEnd: function () {
+                removeTrackedAnimator(animator);
+            },
+            onAnimationCancel: function () {
+                removeTrackedAnimator(animator);
+            }
+        });
+        return animator;
+    }
+
+    this.cancel = function () {
+        const list = activeAnimators.slice();
+        activeAnimators = [];
+        for (let i = 0; i < list.length; i++) {
+            try {
+                list[i].cancel();
+            } catch (_e) { }
+        }
+    };
 
     //动画方法
     importClass(android.animation.ValueAnimator)
@@ -34,38 +70,59 @@ function Anim(gd) {
 
     this.show = function (action) {
         action = action || new Function();
+        if (!isAlive()) return;
         ui.run(() => {
-            data.state.anim = true;
-            fb.getView('logo').attr("visibility", "visible");
-            var mx = data.state.direction ? [data.size, 0] : [-data.size, 0];
-            fb.getView('logo').setTranslationX(mx);
-            data.isShow = true;
-            al(pt([tx(fb.getView('logo'), mx)], data.time.show), () => {
-                fb.getWindow('logo').setTouchable(true);
-                data.state.anim = false;
+            if (!isAlive()) return;
+            try {
+                data.state.anim = true;
+                fb.getView('logo').attr("visibility", "visible");
+                var mx = data.state.direction ? [data.size, 0] : [-data.size, 0];
+                fb.getView('logo').setTranslationX(mx);
                 data.isShow = true;
-                action()
-            })
+                al(trackAnimator(pt([tx(fb.getView('logo'), mx)], data.time.show)), () => {
+                    if (!isAlive()) {
+                        data.state.anim = false;
+                        return;
+                    }
+                    try {
+                        fb.getWindow('logo').setTouchable(true);
+                        data.state.anim = false;
+                        data.isShow = true;
+                        action();
+                    } catch (_e) {
+                        data.state.anim = false;
+                    }
+                });
+            } catch (_e) {
+                data.state.anim = false;
+            }
         });
     }
 
     this.hide = function (action) {
-        let lw = fb.getWindow('logo')
+        if (!isAlive()) return;
+        let lw = fb.getWindow('logo');
         let t = this;
         let arr;
         let mAction = function () {
-            arr = (data.state.direction ? [0, data.size] : [0, -data.size]);
-            pt([tx(fb.getView('logo'), arr)], data.time.show);;
-            data.isShow = false;
+            if (!isAlive()) return;
+            try {
+                arr = (data.state.direction ? [0, data.size] : [0, -data.size]);
+                trackAnimator(pt([tx(fb.getView('logo'), arr)], data.time.show));
+                data.isShow = false;
+            } catch (_e) { }
         }
         ui.run(() => {
-            lw.setTouchable(false);
-            if (data.state.menuOpen) {
-                t.menu(!data.state.menuOpen, mAction);
-                data.state.menuOpen = false;
-            } else {
-                mAction();
-            }
+            if (!isAlive()) return;
+            try {
+                lw.setTouchable(false);
+                if (data.state.menuOpen) {
+                    t.menu(!data.state.menuOpen, mAction);
+                    data.state.menuOpen = false;
+                } else {
+                    mAction();
+                }
+            } catch (_e) { }
         });
 
     }
@@ -78,79 +135,111 @@ function Anim(gd) {
      */
     this.direction = function (x, y, action) {
         action = action || new Function();
+        if (!isAlive()) return;
         data.state.anim = true;
-        let d = data.state.direction
+        let d = data.state.direction;
         let width = fb.getWidth();
         let x1 = (d ? width - data.size + data.padding : -data.padding);
         let y1 = 0;
         let lw = fb.getWindow('logo');
         let lbv = fb.getView('logo');
         ui.run(() => {
-            lbv.attr('alpha', data.logoAlpha);
-            let f;
-            let h = fb.getHeight();
-            let w = Math.abs(x - x1);
-            //计算Y值是否超出屏幕
-            let mAnimationUpdate;
-            if (y < status_bar_height) {
-                //超出上方屏幕
-                y1 = Math.abs(y - status_bar_height);
-                data.y = (Math.round((y + y1) / h * 100) / 100.00);
-                mAnimationUpdate = (x > x1)
-                    ? (animator) => {
-                        f = animator.getAnimatedValue();
-                        lw.setPosition(x - w * f, y + y1 * f);
-                    }
-                    : (animator) => {
-                        f = animator.getAnimatedValue();
-                        lw.setPosition(x + w * f, y + y1 * f);
-                    }
-            } else if (lw.getY() > h - data.size) {
-                //超出下方屏幕
-                y1 = Math.abs(y - (h - data.size - status_bar_height));
-                data.y = (Math.round((y - y1) / h * 100) / 100.00);
-                mAnimationUpdate = (x > x1)
-                    ? (animator) => {
-                        f = animator.getAnimatedValue();
-                        lw.setPosition(x - w * f, y - y1 * f);
-                    }
-                    : (animator) => {
-                        f = animator.getAnimatedValue();
-                        lw.setPosition(x + w * f, y - y1 * f);
-                    }
-            } else {
-                //正常
-                data.y = (Math.round(y / h * 100) / 100.00);
-                mAnimationUpdate = (x > x1)
-                    ? (animator) => {
-                        f = animator.getAnimatedValue();
-                        lw.setPosition(x - w * f, y);
-                    }
-                    : (animator) => {
-                        f = animator.getAnimatedValue();
-                        lw.setPosition(x + w * f, y);
-                    }
+            if (!isAlive()) {
+                data.state.anim = false;
+                return;
             }
-            //动画
-            let anim = ValueAnimator.ofFloat(0, 1);
-            anim.setDuration(data.time.direction);
-            anim.setInterpolator(new BounceInterpolator());
-            anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener({
-                onAnimationUpdate: mAnimationUpdate
-            }));
-            anim.addListener({
-                onAnimationEnd: function () {
-                    data.state.anim = false;
-                    action();
+            try {
+                lbv.attr('alpha', data.logoAlpha);
+                let f;
+                let h = fb.getHeight();
+                let w = Math.abs(x - x1);
+                //计算Y值是否超出屏幕
+                let mAnimationUpdate;
+                if (y < status_bar_height) {
+                    //超出上方屏幕
+                    y1 = Math.abs(y - status_bar_height);
+                    data.y = (Math.round((y + y1) / h * 100) / 100.00);
+                    mAnimationUpdate = (x > x1)
+                        ? (animator) => {
+                            if (!isAlive()) return;
+                            try {
+                                f = animator.getAnimatedValue();
+                                lw.setPosition(x - w * f, y + y1 * f);
+                            } catch (_e) { }
+                        }
+                        : (animator) => {
+                            if (!isAlive()) return;
+                            try {
+                                f = animator.getAnimatedValue();
+                                lw.setPosition(x + w * f, y + y1 * f);
+                            } catch (_e) { }
+                        }
+                } else if (lw.getY() > h - data.size) {
+                    //超出下方屏幕
+                    y1 = Math.abs(y - (h - data.size - status_bar_height));
+                    data.y = (Math.round((y - y1) / h * 100) / 100.00);
+                    mAnimationUpdate = (x > x1)
+                        ? (animator) => {
+                            if (!isAlive()) return;
+                            try {
+                                f = animator.getAnimatedValue();
+                                lw.setPosition(x - w * f, y - y1 * f);
+                            } catch (_e) { }
+                        }
+                        : (animator) => {
+                            if (!isAlive()) return;
+                            try {
+                                f = animator.getAnimatedValue();
+                                lw.setPosition(x + w * f, y - y1 * f);
+                            } catch (_e) { }
+                        }
+                } else {
+                    //正常
+                    data.y = (Math.round(y / h * 100) / 100.00);
+                    mAnimationUpdate = (x > x1)
+                        ? (animator) => {
+                            if (!isAlive()) return;
+                            try {
+                                f = animator.getAnimatedValue();
+                                lw.setPosition(x - w * f, y);
+                            } catch (_e) { }
+                        }
+                        : (animator) => {
+                            if (!isAlive()) return;
+                            try {
+                                f = animator.getAnimatedValue();
+                                lw.setPosition(x + w * f, y);
+                            } catch (_e) { }
+                        }
                 }
-            });
-            anim.start();
+                //动画
+                let anim = trackAnimator(ValueAnimator.ofFloat(0, 1));
+                anim.setDuration(data.time.direction);
+                anim.setInterpolator(new BounceInterpolator());
+                anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener({
+                    onAnimationUpdate: mAnimationUpdate
+                }));
+                anim.addListener({
+                    onAnimationEnd: function () {
+                        data.state.anim = false;
+                        if (!isAlive()) return;
+                        action();
+                    }
+                });
+                anim.start();
+            } catch (_e) {
+                data.state.anim = false;
+            }
         });
     }
 
     //菜单动画
     this.menu = function (value, action) {
         action = action || new Function();
+        if (!isAlive()) {
+            data.state.anim = false;
+            return;
+        }
         if (data.isMenuOpen == value || data.state.anim) {
             action();
             return;
@@ -159,67 +248,97 @@ function Anim(gd) {
         let mw = fb.getWindow('menu');
         let lbv = fb.getView('logo');
         ui.run(() => {
-            value ? mw.content.attr("visibility", "visible") : mw.setTouchable(false);
-            //移除定时器
-            if (data.timer != null) {
-                clearTimeout(data.timer);
-                data.timer = null;
-            };
-            lbv.attr('alpha', 1);
-            //获取要执行的动画集合
-            let mAnim = mAnimList[data.state.direction ? 'right' : 'left'][value ? 0 : 1];
-            al(pt(mAnim, data.time.menu), () => {
-                if (value) {
-                    mw.setTouchable(true);
-                    if (data.time.autoCloseMenu != 0) {
-                        data.timer = setTimeout(() => {
-                            data.state.menuOpen = false;
-                            data.timer = null;
-                        }, data.time.autoCloseMenu);
-                    }
-                } else {
-                    lbv.attr('alpha', data.logoAlpha);
-                    mw.setTouchable(false);
-                    mw.content.attr('visibility', 'invisible');
-                }
+            if (!isAlive()) {
                 data.state.anim = false;
-                data.isMenuOpen = value;
-                action()
-            });
+                return;
+            }
+            try {
+                value ? mw.content.attr("visibility", "visible") : mw.setTouchable(false);
+                //移除定时器
+                if (data.timer != null) {
+                    clearTimeout(data.timer);
+                    data.timer = null;
+                };
+                lbv.attr('alpha', 1);
+                //获取要执行的动画集合
+                let mAnim = mAnimList[data.state.direction ? 'right' : 'left'][value ? 0 : 1];
+                al(trackAnimator(pt(mAnim, data.time.menu)), () => {
+                    if (!isAlive()) {
+                        data.state.anim = false;
+                        return;
+                    }
+                    try {
+                        if (value) {
+                            mw.setTouchable(true);
+                            if (data.time.autoCloseMenu != 0) {
+                                data.timer = setTimeout(() => {
+                                    data.timer = null;
+                                    if (!isAlive()) return;
+                                    data.state.menuOpen = false;
+                                }, data.time.autoCloseMenu);
+                            }
+                        } else {
+                            lbv.attr('alpha', data.logoAlpha);
+                            mw.setTouchable(false);
+                            mw.content.attr('visibility', 'invisible');
+                        }
+                        data.state.anim = false;
+                        data.isMenuOpen = value;
+                        action();
+                    } catch (_e) {
+                        data.state.anim = false;
+                    }
+                });
+            } catch (_e) {
+                data.state.anim = false;
+            }
         });
     }
 
     this.stateChanged = function (state, datas, view) {
+        if (!isAlive()) return;
         //强制执行动画 
         // data.state.anim = true;
         let e = state ? ['2', '1'] : ['1', '2'];
         let time = data.time.buttonAnim;
         let mColorEvaluator = function (value, colorstr) {
-            view.attr("backgroundTint", colorstr);//改变背景着色
+            if (!isAlive()) return;
+            try {
+                view.attr("backgroundTint", colorstr);//改变背景着色
+            } catch (_e) { }
         }
         let mColorEvaluator1 = function (value, colorstr) {
-            view.attr("tint", colorstr);//改变背景着色
+            if (!isAlive()) return;
+            try {
+                view.attr("tint", colorstr);//改变背景着色
+            } catch (_e) { }
         }
         ui.run(() => {
-            let mColorAnim = ObjectAnimator.ofObject(view, "color", new ColorEvaluator(true, mColorEvaluator), datas['color' + e[0]], datas['color' + e[1]]);
-            let mColorAnim1 = ObjectAnimator.ofObject(view, "color", new ColorEvaluator(true, mColorEvaluator1), datas['tint' + e[0]], datas['tint' + e[1]]);
-            var mScaleXAnim = ObjectAnimator.ofFloat(view, "scaleX", [1, 0.7, 1]);
-            var mScaleYAnim = ObjectAnimator.ofFloat(view, "scaleY", [1, 0.7, 1]);
-            let anims = new AnimatorSet();
-            anims.playTogether(mColorAnim, mColorAnim1, mScaleXAnim, mScaleYAnim);
-            anims.setDuration(time);
-            // anims.addListener({
-            //     onAnimationEnd: function () {
-            //         data.state.anim = false;
-            //     }
-            // })
-            anims.start();
-            setTimeout(() => {
-                view.attr('src', datas['icon' + e[1]]);
-                if (datas[`rotation${e[1]}`]) {
-                    view.setRotation(datas[`rotation${e[1]}`]);
-                }
-            }, time / 2);
+            if (!isAlive()) return;
+            try {
+                let mColorAnim = ObjectAnimator.ofObject(view, "color", new ColorEvaluator(true, mColorEvaluator), datas['color' + e[0]], datas['color' + e[1]]);
+                let mColorAnim1 = ObjectAnimator.ofObject(view, "color", new ColorEvaluator(true, mColorEvaluator1), datas['tint' + e[0]], datas['tint' + e[1]]);
+                var mScaleXAnim = ObjectAnimator.ofFloat(view, "scaleX", [1, 0.7, 1]);
+                var mScaleYAnim = ObjectAnimator.ofFloat(view, "scaleY", [1, 0.7, 1]);
+                let anims = trackAnimator(new AnimatorSet());
+                anims.playTogether(mColorAnim, mColorAnim1, mScaleXAnim, mScaleYAnim);
+                anims.setDuration(time);
+                // anims.addListener({
+                //     onAnimationEnd: function () {
+                //         data.state.anim = false;
+                //     }
+                // })
+                anims.start();
+                setTimeout(() => {
+                    if (!isAlive()) return;
+                    try {
+                        view.attr('src', datas['icon' + e[1]]);
+                        if (datas[`rotation${e[1]}`]) {
+                            view.setRotation(datas[`rotation${e[1]}`]);
+                        }
+                    } catch (_e) { }
+                }, time / 2);
+            } catch (_e) { }
         });
 
     }

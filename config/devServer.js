@@ -1,43 +1,72 @@
 const Koa = require('koa');
 const { koaBody } = require('koa-body');
-const static = require('koa-static');
+const staticServe = require('koa-static');
 const mount = require('koa-mount');
 const compress = require('koa-compress');
-const fs = require('fs');
-const fsPromise = fs.promises;
+const fsPromise = require('fs').promises;
+const {
+    DEV_META_PATH,
+    getDebugProjectJsonBuffer,
+    getDistIndexHtmlPath,
+    listProjectFiles,
+    buildFileManifest,
+} = require('./devManifest');
 
 const app = new Koa();
+
+const buildState = {
+    status: 'ready', // 'compiling' | 'ready' | 'error'
+    buildId: 0,
+    updatedAt: Date.now(),
+    errorSummary: '',
+};
 
 app.use(koaBody());
 
 app.use(compress({
     filter: function (_content_type) {
-        return true
+        return true;
     },
     threshold: 512,
-}))
-
+}));
 
 app.use(async (ctx, next) => {
     if (ctx.path !== '/___dev_log') {
-        console.log(`[${ctx.method}] ${ctx.path}`)
+        console.log(`[${ctx.method}] ${ctx.path}`);
     }
     if (ctx.path === '/') {
-        const staticProxys = [
-            'assets',
-            'dist',
-            'project.json',
-        ];
-        let fileList = [];
-        for (let item of staticProxys) {
-            fileList = [...fileList, ...(await listAll(item)).map(item => `/${item}`)];
-        }
-        ctx.body = JSON.stringify(fileList);
+        const fileList = await listProjectFiles();
+        ctx.type = 'application/json; charset=utf-8';
+        ctx.set('Cache-Control', 'no-store');
+        ctx.body = JSON.stringify([...fileList, DEV_META_PATH]);
     } else if (ctx.path === '/project.json') {
         // DebugPlayer 调试加载时直接运行本地构建，避免 main.js 又去下载线上 Release
-        const project = JSON.parse(fs.readFileSync('project.json', 'utf8'));
-        project.main = 'dist/auto.js';
-        ctx.body = project;
+        ctx.type = 'application/json; charset=utf-8';
+        ctx.set('Cache-Control', 'no-store');
+        ctx.body = getDebugProjectJsonBuffer();
+    } else if (ctx.path === '/dist/index.html') {
+        ctx.type = 'text/html; charset=utf-8';
+        ctx.set('Cache-Control', 'no-store');
+        ctx.body = await fsPromise.readFile(getDistIndexHtmlPath());
+    } else if (ctx.path === DEV_META_PATH) {
+        ctx.type = 'application/json; charset=utf-8';
+        ctx.set('Cache-Control', 'no-store');
+        ctx.body = {
+            serverUrl: `${ctx.protocol}://${ctx.host}`,
+            buildId: buildState.buildId,
+            updatedAt: buildState.updatedAt,
+            files: await buildFileManifest(),
+        };
+    } else if (ctx.path === '/___dev_manifest') {
+        ctx.type = 'application/json; charset=utf-8';
+        ctx.set('Cache-Control', 'no-store');
+        ctx.body = {
+            status: buildState.status,
+            buildId: buildState.buildId,
+            updatedAt: buildState.updatedAt,
+            errorSummary: buildState.errorSummary,
+            files: buildState.status === 'ready' ? await buildFileManifest() : {},
+        };
     } else if (ctx.path === '/___dev_log') {
         const { t, m, d } = ctx.request.body;
         if (['info', 'log', 'trace', 'debug', 'error'].includes(m));
@@ -48,18 +77,18 @@ app.use(async (ctx, next) => {
         await next();
     }
 });
-// 使用 koa-static 中间件来提供静态文件服务
-app.use(mount('/assets', static('assets')));
-app.use(mount('/dist', static('dist')));
 
+// 使用 koa-static 中间件来提供静态文件服务
+app.use(mount('/assets', staticServe('assets', { maxage: 0 })));
+app.use(mount('/dist', staticServe('dist', { maxage: 0 })));
 
 function getLocalIP() {
-    var interfaces = require('os').networkInterfaces();
-    var res = []
-    for (var devName in interfaces) {
-        var iface = interfaces[devName];
-        for (var i = 0; i < iface.length; i++) {
-            var alias = iface[i];
+    const interfaces = require('os').networkInterfaces();
+    const res = [];
+    for (const devName in interfaces) {
+        const iface = interfaces[devName];
+        for (let i = 0; i < iface.length; i++) {
+            const alias = iface[i];
             if (alias.family === 'IPv4' && alias.address !== '127.0.0.1' && !alias.internal) {
                 res.push(alias.address);
             }
@@ -68,41 +97,37 @@ function getLocalIP() {
     return res;
 }
 
-
-async function listAll(src) {
-    const res = [];
-    await listAllInner(src);
-    return res;
-
-    async function listAllInner(src) {
-        if (src.endsWith('.')) {
-            return;
-        }
-        var isSrcExists = false;
-        try {
-            await fsPromise.access(src);
-            isSrcExists = true;
-        } catch (e) {
-            isSrcExists = false;
-        }
-        if (isSrcExists) {
-            if ((await fsPromise.stat(src)).isDirectory()) {
-                var files = await fsPromise.readdir(src);
-                for (let file of files) {
-                    await listAllInner(src + '/' + file);
-                }
-            } else {
-                res.push(src);
-            }
-        }
-    }
+function formatCompilationErrors(stats) {
+    const errors = (stats && stats.compilation && stats.compilation.errors) || [];
+    const summary = errors
+        .slice(0, 3)
+        .map(err => (err && err.message ? err.message : String(err)))
+        .join('\n');
+    return summary.length > 500 ? summary.slice(0, 500) : summary;
 }
 
 let count = 0;
 class DevServer {
     apply(compiler) {
+        const markCompiling = () => {
+            buildState.status = 'compiling';
+            buildState.errorSummary = '';
+        };
+
+        compiler.hooks.invalid.tap('DevServer', markCompiling);
+        compiler.hooks.compile.tap('DevServer', markCompiling);
+
         compiler.hooks.done.tap('DevServer', (stats) => {
             const hasErrors = stats.hasErrors();
+            if (hasErrors) {
+                buildState.status = 'error';
+                buildState.errorSummary = formatCompilationErrors(stats);
+            } else {
+                buildState.status = 'ready';
+                buildState.buildId += 1;
+                buildState.updatedAt = Date.now();
+                buildState.errorSummary = '';
+            }
             setTimeout(() => {
                 count++;
                 if (hasErrors) {
@@ -121,4 +146,8 @@ class DevServer {
         });
     }
 }
+
+DevServer.app = app;
+DevServer.buildState = buildState;
+
 module.exports = DevServer;

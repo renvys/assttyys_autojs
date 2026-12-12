@@ -86,8 +86,12 @@ export const webview = run(url, {
 		//     }
 	}
 });
-// 本地界面随 Release 更新；远程回退地址优先使用 WebView 磁盘缓存。
-webview.webviewObject.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK);
+// 调试模式禁用 WebView 缓存确保界面同步即生效；线上保持优先走磁盘缓存。
+webview.webviewObject.getSettings().setCacheMode(
+	isDebugPlayerRunning()
+		? android.webkit.WebSettings.LOAD_NO_CACHE
+		: android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK
+);
 // webview.webviewObject.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null); // 开启硬件加速
 
 // 监听退出事件，关闭前台服务

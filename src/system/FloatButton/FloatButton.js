@@ -17,6 +17,7 @@ global.FloatButton = function () {
     let Anim = require('./js/Anim');
     let mAnim;
     let mWindows = { logo: null, menu: null };
+    let mOrientationTimer = null;
     let mMenuViews = [];
     let mViewUtils = {};
     let mItemsXY = [];
@@ -95,20 +96,24 @@ global.FloatButton = function () {
         });
 
         new ObjectDefinePro(mConfig.state, 'menuOpen', value => {
+            if (!mConfig.isInit || !mWindows.logo || !mWindows.menu) return;
             mAnim.menu(value);
             mConfig.eventActions.menu_state_changed(value);
         });
 
         // //监听左右停靠方向发生变化
         new ObjectDefinePro(mConfig.state, 'direction', value => {
+            if (!mConfig.isInit) return;
             mConfig.eventActions.direction_changed(value);
         });
 
         //监听屏幕方向发生变化
         new ObjectDefinePro(mConfig.state, 'orientation', value => {
+            if (!mConfig.isInit || !mWindows.logo || !mWindows.menu) return;
             if (mConfig.isOrientation == value) return;
             mConfig.isOrientation = value;
             postAction(() => {
+                if (!mConfig.isInit || !mWindows.logo || !mWindows.menu) return;
                 if (mConfig.state.menuOpen) {
                     mConfig.state.menuOpen = false;
                 }
@@ -153,23 +158,35 @@ global.FloatButton = function () {
     }
 
     FloatButton.prototype.hideItem = function (name) {
+        if (!mConfig.isInit || !mWindows.menu) return;
         let item = mMenuViews.find(it => it.name === name);
         if (!item) {
             console.warn("menu item not found:", name);
             console.log("menuViews:", mMenuViews);
             return;
         }
-        ui.run(() => item.view.setVisibility(View.GONE));
+        ui.run(() => {
+            if (!mConfig.isInit || !mWindows.menu) return;
+            try {
+                item.view.setVisibility(View.GONE);
+            } catch (_e) { }
+        });
     };
 
     FloatButton.prototype.showItem = function (name) {
+        if (!mConfig.isInit || !mWindows.menu) return;
         let item = mMenuViews.find(it => it.name === name);
         if (!item) {
             console.warn("menu item not found:", name);
             console.log("menuViews:", mMenuViews);
             return;
         }
-        ui.run(() => item.view.setVisibility(View.VISIBLE));
+        ui.run(() => {
+            if (!mConfig.isInit || !mWindows.menu) return;
+            try {
+                item.view.setVisibility(View.VISIBLE);
+            } catch (_e) { }
+        });
     };
 
     FloatButton.prototype.on = function (eventType, eventAction) {
@@ -220,11 +237,55 @@ global.FloatButton = function () {
     }
 
     FloatButton.prototype.close = function () {
-        if (mConfig.isInit) {
-            for (let key in mWindows) {
-                mWindows[key].close();
+        const wasInit = mConfig.isInit;
+        mConfig.isInit = false;
+        mConfig.isShow = false;
+        mConfig.isMenuOpen = false;
+        mConfig.state.anim = false;
+        if (mOrientationTimer) {
+            clearInterval(mOrientationTimer);
+            mOrientationTimer = null;
+        }
+        if (mConfig.timer != null) {
+            clearTimeout(mConfig.timer);
+            mConfig.timer = null;
+        }
+        const windowsToClose = [];
+        for (let key in mWindows) {
+            if (mWindows[key]) {
+                windowsToClose.push(mWindows[key]);
+                mWindows[key] = null;
             }
-            mConfig.isInit = false;
+        }
+        if (!wasInit && windowsToClose.length === 0) return;
+
+        const doClose = () => {
+            try {
+                if (mAnim && typeof mAnim.cancel === 'function') {
+                    mAnim.cancel();
+                }
+            } catch (_e) { }
+            for (let i = 0; i < windowsToClose.length; i++) {
+                try {
+                    windowsToClose[i].close();
+                } catch (_e) { }
+            }
+        };
+
+        if (ui.isUiThread()) {
+            doClose();
+        } else {
+            const latch = new java.util.concurrent.CountDownLatch(1);
+            ui.run(() => {
+                try {
+                    doClose();
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(1000, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (_e) { }
         }
     }
 
@@ -233,7 +294,7 @@ global.FloatButton = function () {
     }
 
     FloatButton.prototype.getView = function (name) {
-        return mViewUtils[name].getView();
+        return mViewUtils[name] ? mViewUtils[name].getView() : null;
     }
 
     FloatButton.prototype.getWidth = function () {
@@ -306,7 +367,8 @@ global.FloatButton = function () {
         //初始化完成
         //定时器 监听屏幕旋转
         //广播在7.4.1无法使用
-        setInterval(() => {
+        mOrientationTimer = setInterval(() => {
+            if (!mConfig.isInit) return;
             mConfig.state.orientation = fbUtil.isHorizontalScreen();
         }, 500);
         mConfig.isInit = true;
@@ -314,6 +376,7 @@ global.FloatButton = function () {
 
     //更新Logo悬浮窗
     function updateLogoWindow() {
+        if (!mWindows.logo) return;
         mConfig.state.orientation = fbUtil.isHorizontalScreen();
         let x = (mConfig.state.direction ? w - mConfig.size + mConfig.padding : -mConfig.padding);
         let y = parseInt(h * mConfig.y - mConfig.size / 2);
@@ -322,6 +385,7 @@ global.FloatButton = function () {
 
     //更新Menu悬浮窗
     function updateMenuWindow() {
+        if (!mWindows.logo || !mWindows.menu) return;
         let lw = mWindows.logo;
         let size = mConfig.size / 2;
         let [w1, y1] = [mWindows.menu.getWidth(), lw.getY()];
@@ -329,6 +393,7 @@ global.FloatButton = function () {
         let y = y1 - mConfig.menuRadius - mConfig.size - 5;
         let mGravity = 'center_vertical' + (mConfig.state.direction ? '|right' : '');
         ui.run(() => {
+            if (!mWindows.menu) return;
             let view;
             for (let item of mMenuViews) { // 改为遍历数组
                 view = item.view;
@@ -340,6 +405,7 @@ global.FloatButton = function () {
 
     //更新item坐标
     function updateItemCoordinate() {
+        if (!mWindows.menu) return;
         mItemsXY = [];
         let arr = { x: [], y: [] };
         let len = mMenuViews.length; // 改为获取数组长度
@@ -394,7 +460,7 @@ global.FloatButton = function () {
     function createTouchListener(win) {
         let x, y, x1, y1, winX, winY, isMove = false;
         mViewUtils.logo.getView().setOnTouchListener(function (view, event) {
-            if (mConfig.state.anim) return true;
+            if (!mConfig.isInit || !mWindows.logo || !mWindows.menu || mConfig.state.anim) return true;
             switch (event.getAction()) {
                 case event.ACTION_DOWN:
                     isMove = false;

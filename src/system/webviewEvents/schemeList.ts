@@ -1,7 +1,8 @@
 import { fromEvent } from 'rxjs';
 import { webview } from '@/system';
 import store, { storeCommon } from '@/system/Store/store';
-import { getWebLoaded, requestMyScreenCapture, setWebLoaded } from '@/common/toolAuto';
+import { getWebLoaded, isDebugPlayerRunning, requestMyScreenCapture, setWebLoaded } from '@/common/toolAuto';
+import { handleDebugPostReloadReady, setDebugAppForeground } from '@/system/debugReload';
 import { getWidthPixels, getHeightPixels } from '@auto.pro/core';
 // import _ from 'lodash';
 import version, { versionList } from '@/common/version';
@@ -182,11 +183,16 @@ export default function webviewSchemeList() {
 
 	// 注册返回界面的事件
 	fromEvent(ui.emitter, 'resume').subscribe((_e) => {
+		setDebugAppForeground(true);
 		// 登录验证
 		webview.runHtmlJS('window.resumeValidUser && window.resumeValidUser()');
 		// 更新定时任务界面的数据
 		webview.runHtmlJS('window.loadScheduleData && window.loadScheduleData()');
-	})
+	});
+
+	fromEvent(ui.emitter, 'pause').subscribe((_e) => {
+		setDebugAppForeground(false);
+	});
 
 	webview.on('webloaded').subscribe(([_param, done]) => {
 		if (getWebLoaded()) {
@@ -195,7 +201,14 @@ export default function webviewSchemeList() {
 		}
 		setWebLoaded(true);
 		// 界面加载完成后申请截图权限
-		requestMyScreenCapture(done, helperBridge);
+		requestMyScreenCapture((success: boolean) => {
+			done(success);
+			if (isDebugPlayerRunning()) {
+				setTimeout(() => {
+					handleDebugPostReloadReady();
+				}, 200);
+			}
+		}, helperBridge);
 
 		// 加载完界面后再注册返回事件
 		fromEvent(ui.emitter, 'back_pressed').subscribe((e: any) => {
