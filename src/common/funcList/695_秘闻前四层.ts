@@ -253,13 +253,6 @@ export class Func695 implements IFuncOrigin {
 				})) {
 					thisScript.global.miWenClearTimer++;
 					return true;
-				} else {
-					const now = new Date().getTime();
-					const ajImg = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(thisScript.helperBridge.helper.GetBitmap());
-					const path = `/sdcard/assttyys/bgyxImg/${now}.png`;
-					files.ensureDir(path);
-					ajImg.saveTo(path);
-					ajImg.recycle();
 				}
 			}
 			if (thisScript.oper({
@@ -269,13 +262,6 @@ export class Func695 implements IFuncOrigin {
 			})) {
 				thisScript.global.miWenClearTimer++;
 				return true;
-			} else {
-				const now = new Date().getTime();
-				const ajImg = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(thisScript.helperBridge.helper.GetBitmap());
-				const path = `/sdcard/assttyys/bgyxImg/${now}.png`;
-				files.ensureDir(path);
-				ajImg.saveTo(path);
-				ajImg.recycle();
 			}
 		}
 		if (thisScript.oper({

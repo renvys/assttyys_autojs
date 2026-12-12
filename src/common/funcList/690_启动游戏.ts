@@ -661,13 +661,7 @@ export class Func690 implements IFuncOrigin {
 				operator: [{ desc: thisOperator[0].desc }],
 			})) {
 				if (!thisScript.global.game_area && thisConf.area != '') {
-					const toDetectAreaBmp = thisScript.helperBridge.helper.GetBitmap(
-						...thisOperator[0].oper[1].slice(0, 4)
-					);
-					console.time('ocr.detect.area');
-					const resultArea = thisScript.getOcrDetector().loadImage(toDetectAreaBmp);
-					console.timeEnd('ocr.detect.area');
-					toDetectAreaBmp.recycle();
+					const resultArea = thisScript.ocrRegion(thisOperator[0].oper[1]);
 					if (Array.isArray(resultArea) && resultArea.length > 0 && resultArea[0].label) {
 						console.log('识别成功，识别结果为:', resultArea);
 						for (const resultItem of resultArea) {

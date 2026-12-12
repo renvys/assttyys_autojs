@@ -32,11 +32,7 @@ export class Func023 implements IFuncOrigin {
 		})) {
 			// let screenImg = images.captureScreen();
 			// 识别问题
-			const toDetectQuestionBmp = thisScript.helperBridge.helper.GetBitmap(...thisOperator[0].oper[0].slice(0, 4));
-			console.time('ocr.detect.question');
-			const resultQuestion = thisScript.getOcrDetector().loadImage(toDetectQuestionBmp);
-			console.timeEnd('ocr.detect.question');
-			toDetectQuestionBmp.recycle();
+			const resultQuestion = thisScript.ocrRegion(thisOperator[0].oper[0]);
 			let question = '';
 			for (let i = 0; i < resultQuestion.length; i++) {
 				question += resultQuestion[i].label;
@@ -46,19 +42,13 @@ export class Func023 implements IFuncOrigin {
 			const stdQuestion = thisScript.questionSearch(question.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, ''));
 			console.log(`搜索题库:${JSON.stringify(stdQuestion)}`);
 
-			const toDetectAnsBmp = thisScript.helperBridge.helper.GetBitmap(...thisOperator[0].oper[1].slice(0, 4));
-			console.time('ocr.detect.ans');
-			const resultAns = thisScript.getOcrDetector().loadImage(toDetectAnsBmp);
-			console.timeEnd('ocr.detect.ans');
-			toDetectAnsBmp.recycle();
+			const resultAns = thisScript.ocrRegion(thisOperator[0].oper[1]);
 
 			if (resultAns.length < 1) {
-				const img = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(thisScript.helperBridge.helper.GetBitmap());
 				const path = `/sdcard/assttyys/screenshot/fmmxdt_${new Date().getTime()}.png`;
-				files.ensureDir(path);
-				img.saveTo(path);
-				img.recycle();
-				media.scanFile(path);
+				if (thisScript.saveScreenshot(path)) {
+					media.scanFile(path);
+				}
 
 				thisScript.myToast('题库中没找到对应的答案，默认选择第一个答案');
 				thisScript.regionClick([thisOperator[0].oper[2]]);

@@ -572,13 +572,7 @@ export class Func993 implements IFuncOrigin {
 				}],
 			})) {
 				if (thisConf.area != '') {
-					const toDetectAreaBmp = thisScript.helperBridge.helper.GetBitmap(
-						...thisOperator[0].oper[1].slice(0, 4)
-					);
-					console.time('ocr.detect.area');
-					const resultArea = thisScript.getOcrDetector().loadImage(toDetectAreaBmp);
-					console.timeEnd('ocr.detect.area');
-					toDetectAreaBmp.recycle();
+					const resultArea = thisScript.ocrRegion(thisOperator[0].oper[1]);
 
 					if (
 						Array.isArray(resultArea) &&
@@ -656,13 +650,7 @@ export class Func993 implements IFuncOrigin {
 						],
 					});
 				} else if (thisConf.account_name) {
-					const toDetectAreaBmp = thisScript.helperBridge.helper.GetBitmap(
-						...thisOperator[18].oper[0].slice(0, 4)
-					);
-					console.time('ocr.detect.area');
-					const resultArea = thisScript.getOcrDetector().loadImage(toDetectAreaBmp);
-					console.timeEnd('ocr.detect.area');
-					toDetectAreaBmp.recycle();
+					const resultArea = thisScript.ocrRegion(thisOperator[18].oper[0]);
 
 					if (Array.isArray(resultArea) &&
 						resultArea.length > 0 &&
@@ -731,13 +719,7 @@ export class Func993 implements IFuncOrigin {
 						oper: [thisOperator[5].oper[3]],
 					}],
 				});
-				const switchGameAreaBmp = thisScript.helperBridge.helper.GetBitmap(
-					...thisOperator[5].oper[0].slice(0, 4)
-				);
-				console.time('ocr.game.area');
-				const resultGameArea = thisScript.getOcrDetector().loadImage(switchGameAreaBmp);
-				console.timeEnd('ocr.game.area');
-				switchGameAreaBmp.recycle();
+				const resultGameArea = thisScript.ocrRegion(thisOperator[5].oper[0], true);
 				console.log(resultGameArea);
 				if (
 					Array.isArray(resultGameArea) &&

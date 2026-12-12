@@ -96,11 +96,7 @@ export class Func511 implements IFuncOrigin {
 			if (thisScript.global.change_shikigami_state === 'search_group') {
 				thisScript.regionBezierSwipe(thisOperator[1].oper[0], thisOperator[1].oper[1], [1200, 1500], 1000);
 
-				const toDetectAreaBmp = thisScript.helperBridge.helper.GetBitmap(...thisOperator[2].oper[2].slice(0, 4))
-				console.time('ocr.detect.area');
-				const resultArea = thisScript.getOcrDetector().loadImage(toDetectAreaBmp);
-				console.timeEnd('ocr.detect.area');
-				toDetectAreaBmp.recycle();
+				const resultArea = thisScript.ocrRegion(thisOperator[2].oper[2], true);
 
 				let _last_group_name = ''
 				if (Array.isArray(resultArea) && resultArea.length > 0 && resultArea[0].label) {

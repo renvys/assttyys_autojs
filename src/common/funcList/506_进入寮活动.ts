@@ -369,11 +369,7 @@ export class Func506 implements IFuncOrigin {
 				desc: thisOperator[3].desc
 			}]
 		})) {
-			const toDetectAreaBmp = thisScript.helperBridge.helper.GetBitmap(...thisOperator[3].oper[0].slice(0, 4))
-			console.time('ocr.detect.area');
-			const resultArea = thisScript.getOcrDetector().loadImage(toDetectAreaBmp);
-			console.timeEnd('ocr.detect.area');
-			toDetectAreaBmp.recycle();
+			const resultArea = thisScript.ocrRegion(thisOperator[3].oper[0]);
 
 			if (Array.isArray(resultArea) && resultArea.length > 0 && resultArea[0].label) {
 				console.log('识别成功，识别结果为:', resultArea);

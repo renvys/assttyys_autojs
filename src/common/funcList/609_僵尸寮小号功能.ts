@@ -2198,16 +2198,8 @@ export class Func609 implements IFuncOrigin {
 						const weekArr = ['日', '一', '二', '三', '四', '五', '六'];
 						const week = weekArr[nowDate.getDay()];
 						const now = `${day}号_周${week}`;
-						const ajImg = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(thisScript.helperBridge.helper.GetBitmap());
-						const bitmap = ajImg.getBitmap();
-						const croppedBitmap = android.graphics.Bitmap.createBitmap(bitmap, 0, 0, 320, 55);
 						const path = `/sdcard/assttyys/勾协悬赏账号/${now}.png`;
-						files.ensureDir(path);
-						const img = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(croppedBitmap);
-						img.saveTo(path);
-						img.recycle();
-						croppedBitmap.recycle();
-						ajImg.recycle();
+						thisScript.saveScreenshot(path, [0, 0, 320, 55]);
 					}
 					thisScript.regionClick(thisOperator[95].oper);
 					thisScript.global.function_Switch.xuanShang = false;

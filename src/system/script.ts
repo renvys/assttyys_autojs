@@ -6,6 +6,7 @@ import helperBridge, { IhelperBridge } from '@/system/helperBridge';
 import multiFindColors from '@/common/multiFindColors';
 import multiDetectColors from '@/common/multiDetectColors';
 import { IOcr, IOcrDetector, OcrResult } from './Ocr/IOcr';
+import { safeRecycleBitmap } from './Ocr/BaseOcr';
 import { mlkitOcr } from '@/system/Ocr/MlkitOcr';
 import { mlkitOcr2 } from '@/system/Ocr/MlkitOcr2';
 import { yunxiOcr } from '@/system/Ocr/YunxiOcr';
@@ -255,6 +256,68 @@ export class Script {
 		const ocr = this.getOcr();
 		if (!ocr) return [];
 		return ocr.findTextByOcrResult(text, ocrResult, textMatchMode, similarityRatio);
+	}
+
+	ocrRegion(region: number[], refreshScreen?: boolean): Array<OcrResult> {
+		if (!region || region.length < 4) return [];
+		if (refreshScreen) {
+			this.keepScreen(false);
+		}
+		const detector = this.getOcrDetector();
+		if (!detector) return [];
+		let bmp: any = null;
+		try {
+			bmp = this.helperBridge.helper.GetBitmap(region[0], region[1], region[2], region[3]);
+			if (!bmp) return [];
+			const result = detector.loadImage(bmp);
+			return Array.isArray(result) ? result : [];
+		} catch (e) {
+			console.error('[script] ocrRegion 识别异常:', e);
+			return [];
+		} finally {
+			safeRecycleBitmap(bmp);
+		}
+	}
+
+	saveScreenshot(savePath: string, cropRect?: [number, number, number, number]): boolean {
+		let rawBmp: any = null;
+		let croppedBmp: any = null;
+		let img: any = null;
+		try {
+			rawBmp = this.helperBridge.helper.GetBitmap();
+			if (!rawBmp) return false;
+			if (cropRect && cropRect.length >= 4) {
+				const bw = rawBmp.getWidth();
+				const bh = rawBmp.getHeight();
+				if (bw <= 0 || bh <= 0) return false;
+				const x0 = Math.max(0, Math.min(bw - 1, Math.floor(cropRect[0])));
+				const y0 = Math.max(0, Math.min(bh - 1, Math.floor(cropRect[1])));
+				const cw = Math.max(0, Math.min(bw - x0, Math.floor(cropRect[2])));
+				const ch = Math.max(0, Math.min(bh - y0, Math.floor(cropRect[3])));
+				if (cw <= 0 || ch <= 0) return false;
+				croppedBmp = android.graphics.Bitmap.createBitmap(rawBmp, x0, y0, cw, ch);
+				safeRecycleBitmap(rawBmp);
+				rawBmp = null;
+			}
+			const targetBmp = croppedBmp || rawBmp;
+			files.ensureDir(savePath);
+			img = com.stardust.autojs.core.image.ImageWrapper.ofBitmap(targetBmp);
+			img.saveTo(savePath);
+			return true;
+		} catch (e) {
+			console.error('[script] saveScreenshot 保存失败:', e);
+			return false;
+		} finally {
+			if (img && typeof img.recycle === 'function') {
+				try {
+					img.recycle();
+				} catch (_e) {
+					/* ignore */
+				}
+			}
+			safeRecycleBitmap(croppedBmp);
+			safeRecycleBitmap(rawBmp);
+		}
 	}
 
 	/**
