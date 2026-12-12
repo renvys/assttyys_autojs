@@ -142,10 +142,12 @@ export type globalRootType = {
 	d6ciTimes: number;// 六道茨木本会话局数
 	d6ciBossStartTime: number;// 六道茨木首领挑战页开始计时
 	d6ciUnknownAt: number;// 六道茨木未知岛屿连续出现起始时间（-1 表示已提示）
-	d6ciMapRetry: { sig: string, attempt: number, labelStreak: number, lastClickAt: number, huanxiUsedRow: boolean } | null;// 六道茨木主地图重试与唤息状态
+	d6ciMapRetry: { sig: string, attempt: number, labelStreak: number, lastClickAt: number, huanxiUsedRow: boolean, huanxiDeferred?: boolean } | null;// 六道茨木主地图重试与唤息状态
 	d6ciMapReturnAt: number;// 六道茨木回图时刻（离岛/选卡/开局技能点击时记录）
 	d6ciMapReturnSource: string;// 六道茨木回图来源（mystery/ningxi/quenlian/chaos_chest/card/start_skill 等）
 	d6ciMapVerifyUntil: number;// 六道茨木回图后 3D 标签稳定性校验截止时间
+	d6ciQuenlianCount: number;// 六道茨木本局已通过的淬炼次数（用于判断当前所处幕次 0~3）
+	d6ciLastQuenlianAt: number;// 六道茨木上次离开淬炼的时间戳（防重复计数）
 	d6ciHuanxi: { startedAt: number, confirmAt: number, deadlineAt: number, lastExternalAt: number, before: string } | null;// 六道茨木唤息等待上下文
 	d6ciDebug: { shotCount: number, lastShotAt: number, lastIdleAt: number, nullStreak: number, lastNullLogAt: number, bossClicks: number, lastBossAt: number, unknownDiagLogged: boolean, startRepeatIgnored: boolean } | null;// 六道茨木调试遥测状态
 	d6mWarmed: boolean;// 六道印记小地图识别预热标记
@@ -333,6 +335,8 @@ export const globalRoot: globalRootType = {
 	d6ciMapReturnAt: 0,
 	d6ciMapReturnSource: '',
 	d6ciMapVerifyUntil: 0,
+	d6ciQuenlianCount: 0,
+	d6ciLastQuenlianAt: 0,
 	d6ciHuanxi: null,
 	d6ciDebug: null,
 	d6mWarmed: false,

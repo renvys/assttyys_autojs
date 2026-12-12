@@ -27,7 +27,7 @@ import {
 const left = 0;
 const center = 1;
 const right = 2;
-const D6CI_LOGIC_VERSION = 'ci_v24_returnWindow';
+const D6CI_LOGIC_VERSION = 'ci_v27_4stepTable';
 const D6_BLESSING_COLOR_SIMILAR = 88;
 
 /**
@@ -108,17 +108,17 @@ const D6CI_ANALYZE_OPTIONS: D6MinimapOptions = {
 };
 
 export const D6CI_ISLAND_COST_MS: { [type: string]: number } = {
-	神秘: 1700,
-	宁息: 3400,
-	淬炼: 3850,
-	混沌: 7900,
-	鏖战: 11600,
+	神秘: 1930,
+	宁息: 3000,
+	淬炼: 4200,
+	混沌: 8400,
+	鏖战: 11530,
 };
 
 const D6CI_LOOKAHEAD_X = [1091, 1168, 1244];
 const D6CI_ROUTE_MIN_SAVING_MS = 1000;
-const D6CI_HUANXI_REFRESH_MS = 3000;
-const D6CI_HUANXI_NINGXI_MS = 3500;
+const D6CI_HUANXI_REFRESH_MS = 3800;
+const D6CI_HUANXI_NINGXI_MS = 4000;
 
 function d6ciMapLum(image: D6MapImageData, x: number, y: number): number {
 	const region = D6CI_MINIMAP_DEV_REGION;
@@ -282,7 +282,44 @@ export function pickD6CIRouteIndex(state: D6CIMapState, currentIndex: number): n
 	return bestSame;
 }
 
-export function planD6CIHuanxi(state: D6CIMapState): { normalMs: number; huanxiMs: number; nextType: string } | null {
+export interface D6CIRouteOverride {
+	key: string;
+	quenlianCount: number;
+	nodes: string;
+	route: string;
+	targetIndex: number;
+}
+
+/** 净佛刹 4 步实测最优路径覆盖（两步前瞻打平但第 3~4 步明显更优的固定模板） */
+export const D6CI_ROUTE_OVERRIDES: readonly D6CIRouteOverride[] = [
+	// Act 1: 选右列 鏖战→神秘→鏖战→神秘 (26.9s) 优于 左列 神秘→混沌→鏖战→混沌 (30.3s)
+	{ key: 'a1_mb_cab', quenlianCount: 0, nodes: '神秘/鏖战', route: '混沌/鏖战|神秘', targetIndex: 1 },
+	// Act 3: 选右列 鏖战→神秘→鏖战→混沌 (33.4s免唤息) 优于 左列 鏖战→神秘→鏖战→鏖战 (36.5s)
+	{ key: 'a3_bcb_mbm', quenlianCount: 2, nodes: '鏖战/混沌/鏖战', route: '神秘|鏖战|神秘', targetIndex: 2 },
+];
+
+export function pickD6CIRouteOverride(state: D6CIMapState, quenlianCount: number): D6CIRouteOverride | null {
+	if (!state.lookahead || state.lookahead.length !== state.reachable.length) return null;
+	const nodes = state.reachable.map(n => n.type).join('/');
+	const route = state.lookahead.map(next => next.join('/')).join('|');
+	for (const item of D6CI_ROUTE_OVERRIDES) {
+		if (item.quenlianCount !== quenlianCount) continue;
+		if (item.nodes !== nodes || item.route !== route) continue;
+		if (item.targetIndex < 0 || item.targetIndex >= state.reachable.length) return null;
+		return item;
+	}
+	return null;
+}
+
+export interface D6CIHuanxiPlanOptions {
+	/** 为 true 时，若当前行已有直通下一行最优岛的路径（无跨列解锁收益），延迟普通唤息 */
+	deferNoUnlock?: boolean;
+}
+
+export function planD6CIHuanxi(
+	state: D6CIMapState,
+	options?: D6CIHuanxiPlanOptions,
+): { normalMs: number; huanxiMs: number; nextType: string } | null {
 	const { reachable, nextRowTypes } = state;
 	if (!reachable.length || reachable.length >= 4
 		|| reachable.some(node => node.type === '宁息' || !D6CI_ISLAND_COST_MS[node.type] || node.score < 0.72)) return null;
@@ -298,6 +335,10 @@ export function planD6CIHuanxi(state: D6CIMapState): { normalMs: number; huanxiM
 			return null;
 		}
 		normalMs = Math.min(...routeCosts);
+		const unlockSaving = normalMs - (minCurMs + D6CI_ISLAND_COST_MS[nextType]);
+		if (options && options.deferNoUnlock && unlockSaving <= 0) {
+			return null;
+		}
 		huanxiMs += D6CI_ISLAND_COST_MS[nextType];
 	} else if (reachable.some(node => node.type !== '鏖战')) {
 		return null;
@@ -342,24 +383,24 @@ const D6I_SLOT_CANDIDATES: { [key: string]: number[][] } = {
 
 // 离岛/选卡/开局技能点击后，按来源等待 3D 镜头停稳再扫标签；读图计算尽量重叠进动画。
 // 数据沿用 v22（commit 44ba8bfb）实测表，避免回图首帧拿到移动中的标签。
-const D6I_MAP_RETURN_CLICK_MIN_MS = 950;
+const D6I_MAP_RETURN_CLICK_MIN_MS = 800;
 const D6I_MAP_RETURN_MIN_MS_BY_SOURCE: { [source: string]: number } = {
-	start_skill: 700,
-	mystery: 600,
-	ningxi: 850,
-	chaos_chest: 1050,
-	quenlian: 1050,
-	card: 950,
-	ningxi_shop: 850,
+	start_skill: 600,
+	mystery: 480,
+	ningxi: 730,
+	chaos_chest: 980,
+	quenlian: 850,
+	card: 780,
+	ningxi_shop: 700,
 };
 const D6I_MAP_RETURN_READ_MIN_MS_BY_SOURCE: { [source: string]: number } = {
-	start_skill: 450,
-	mystery: 450,
-	ningxi: 600,
-	chaos_chest: 750,
-	quenlian: 750,
-	card: 700,
-	ningxi_shop: 650,
+	start_skill: 400,
+	mystery: 320,
+	ningxi: 480,
+	chaos_chest: 680,
+	quenlian: 580,
+	card: 550,
+	ningxi_shop: 500,
 };
 const D6I_MAP_RETURN_NULL_GRACE_MS = 1600;
 // 只有回图后短窗口内才校验标签稳定性；窗口外直接点，避免每次点击固定等 140ms。
@@ -379,15 +420,17 @@ const D6I_HUANXI_CONFIRM_RETRY_MS = 800;
 const D6I_HUANXI_CONFIRM_POLL_TRIES = 6;
 const D6I_HUANXI_CONFIRM_POLL_MS = 90;
 
-const D6I_NINGXI_ENTER_POLL_TRIES = 4;
+const D6I_NINGXI_ENTER_POLL_TRIES = 6;
 const D6I_NINGXI_ENTER_POLL_MS = 80;
 const D6I_SELECT_CHALLENGE_POLL_MS = 100;
 const D6I_SELECT_CHALLENGE_TIMEOUT_MS = 1400;
 const D6I_START_CHAIN_POLL_MS = 100;
 const D6I_START_CHAIN_TIMEOUT_MS = 1400;
+const D6I_START_ENTRY_TIMEOUT_MS = 4000;
 const D6I_SETTLE_POLL_MS = 100;
 const D6I_SETTLE_STATS_TIMEOUT_MS = 1400;
 const D6I_SETTLE_START_TIMEOUT_MS = 2800;
+const D6I_BLESSING_SETTLE_TIMEOUT_MS = 1400;
 const D6I_CARD_POLL_MS = 100;
 const D6I_CARD_POLL_TIMEOUT_MS = 1800;
 const D6I_CARD_POLL_MIN_GAP_MS = 400;
@@ -488,7 +531,7 @@ export class Func324 implements IFuncOrigin {
 				[right, 1206, 666, 0x97a796],
 				[right, 1210, 588, 0x72623a],
 			]],
-			oper: [[right, 1280, 720, 1122, 578, 1235, 668, 600]],
+			oper: [[right, 1280, 720, 1122, 578, 1235, 668, 300]],
 		},
 		{ // 1 CONFIRM_SHIKIGAMI: 试炼式神列表右下「确定」
 			// 试炼式神默认已选中，不需要点式神卡；直接点「确定」。
@@ -921,7 +964,7 @@ export class Func324 implements IFuncOrigin {
 				[center, 662, 376, 0xf8e627],
 				[center, 730, 444, 0xf3b25e],
 			]],
-			oper: [[center, 1280, 720, 674, 432, 786, 459, 700]],
+			oper: [[center, 1280, 720, 674, 432, 786, 459, 300]],
 			notForCnt: true,
 		},
 	];
@@ -975,6 +1018,7 @@ export class Func324 implements IFuncOrigin {
 			labelStreak: 0,
 			lastClickAt: 0,
 			huanxiUsedRow: false,
+			huanxiDeferred: false,
 		};
 
 		const debugMode = isD6DebugMode();
@@ -1218,8 +1262,26 @@ export class Func324 implements IFuncOrigin {
 		};
 
 		const tryHuanxi = (state: D6CIMapState): boolean => {
-			const plan = planD6CIHuanxi(state);
-			if (!plan) return false;
+			const deferNoUnlock = g.d6ciCurrentBegin > 0 && g.d6ciQuenlianCount === 1;
+			const plan = planD6CIHuanxi(state, { deferNoUnlock });
+			if (!plan) {
+				if (deferNoUnlock) {
+					const retry = getMapRetry();
+					if (!retry.huanxiDeferred) {
+						const basePlan = planD6CIHuanxi(state);
+						if (basePlan) {
+							retry.huanxiDeferred = true;
+							g.d6ciMapRetry = retry;
+							d6AnalysisLog('ci.huanxi.defer', {
+								act: g.d6ciQuenlianCount + 1,
+								before: mapRowSignature(state),
+								next: basePlan.nextType || 'unknown',
+							});
+						}
+					}
+				}
+				return false;
+			}
 			const button = thisOperator[OP.HUANXI_AVAILABLE].oper;
 			if (!button || !button.length) return false;
 			const retry = getMapRetry();
@@ -1265,7 +1327,8 @@ export class Func324 implements IFuncOrigin {
 			route: string,
 		): boolean => {
 			const { x, y } = labelPoint;
-			thisScript.regionClick([[x - 3, y - 3, x + 3, y + 3, 260]]);
+			const clickAfterSleep = labelType === '宁息' ? 80 : 260;
+			thisScript.regionClick([[x - 3, y - 3, x + 3, y + 3, clickAfterSleep]]);
 			const retry = getMapRetry();
 			retry.labelStreak++;
 			retry.lastClickAt = now();
@@ -1348,7 +1411,11 @@ export class Func324 implements IFuncOrigin {
 				if (points.length === curState.reachable.length && points.every((match, i) => match.type === curState.reachable[i].type)) {
 					const current = points.findIndex(match => match.type === pickedType && match.point.x === pickedPoint.x);
 					const baseline = current >= 0 ? current : points.findIndex(match => match.type === pickedType);
-					const target = pickD6CIRouteIndex(curState, baseline);
+					let target = pickD6CIRouteIndex(curState, baseline);
+					if (g.d6ciCurrentBegin > 0) {
+						const override = pickD6CIRouteOverride(curState, g.d6ciQuenlianCount || 0);
+						if (override) target = override.targetIndex;
+					}
 					if (target !== baseline) {
 						pickedType = points[target].type;
 						pickedPoint = points[target].point;
@@ -1636,9 +1703,13 @@ export class Func324 implements IFuncOrigin {
 				log('小地图未能选择目标节点（pickD6CIMapChoice 返回 null）');
 				return false;
 			}
-			const routedIndex = !summonOnlyNingxi && state.lookahead
+			let routedIndex = !summonOnlyNingxi && state.lookahead
 				? pickD6CIRouteIndex(state, baseChoice.index)
 				: baseChoice.index;
+			if (!summonOnlyNingxi && state.lookahead && g.d6ciCurrentBegin > 0) {
+				const override = pickD6CIRouteOverride(state, g.d6ciQuenlianCount || 0);
+				if (override) routedIndex = override.targetIndex;
+			}
 			const choice = (routedIndex !== baseChoice.index && pickD6CIMapChoiceByIndex(state, routedIndex)) || baseChoice;
 
 			const slotIndex = d6MapSlotIndex(choice.slot);
@@ -1811,6 +1882,8 @@ export class Func324 implements IFuncOrigin {
 			g.d6ciMapReturnAt = 0;
 			g.d6ciMapReturnSource = '';
 			g.d6ciMapVerifyUntil = 0;
+			g.d6ciQuenlianCount = 0;
+			g.d6ciLastQuenlianAt = 0;
 			g.d6ciHuanxi = null;
 			g.d6ciDebug = null;
 			d6PruneArtifacts();
@@ -1935,6 +2008,22 @@ export class Func324 implements IFuncOrigin {
 			});
 		};
 
+		const runStartConfirmChain = (): void => {
+			pollStartNext(OP.START_DEPLOY, '六道茨木_上阵开启', () => {
+				startRun();
+				d6AnalysisLog('ci.start.deploy', { times: g.d6ciTimes, via: 'start_poll' });
+				runStartDeployChain();
+			});
+		};
+
+		const runStartEntryChain = (): void => {
+			pollStartNext(OP.CONFIRM_SHIKIGAMI, '六道茨木_确定试炼式神', () => {
+				g.d6ciCurrentBegin = 0;
+				d6AnalysisLog('ci.start.confirm_shikigami', { via: 'start_poll' });
+				runStartConfirmChain();
+			}, D6I_START_ENTRY_TIMEOUT_MS, D6I_START_CHAIN_POLL_MS);
+		};
+
 		const checkIdleDiagnostic = (): void => {
 			if (!g.d6ciCurrentBegin || !debugMode) return;
 			const dbg = getDebug();
@@ -1960,9 +2049,25 @@ export class Func324 implements IFuncOrigin {
 			d6AnalysisLog('ci.stats.continue', via ? { via } : {});
 			if (checkOverTimesSwitch()) return true;
 			pollStartNext(OP.START, '六道茨木_入口开启', () => {
+				g.d6ciCurrentBegin = 0;
 				d6AnalysisLog('ci.start.entry', { via: 'settle_poll' });
+				runStartEntryChain();
 			}, D6I_SETTLE_START_TIMEOUT_MS, D6I_SETTLE_POLL_MS);
 			return true;
+		};
+
+		const handleSettleDone = (via?: string): void => {
+			g.d6ciBossStartTime = 0;
+			d6AnalysisLog('ci.settle.done', via ? { via } : {});
+			announceRunStats();
+			let statsHandled = false;
+			pollStartNext(OP.STATS_CONTINUE, '六道茨木_统计-点击空白继续', () => {
+				statsHandled = true;
+				finishStatsContinue('settle_poll');
+			}, D6I_SETTLE_STATS_TIMEOUT_MS, D6I_SETTLE_POLL_MS);
+			if (!statsHandled) {
+				checkOverTimesSwitch();
+			}
 		};
 
 		// ===================== 五、识别链 =====================
@@ -1979,27 +2084,26 @@ export class Func324 implements IFuncOrigin {
 		if (oper([OP.START], '六道茨木_入口开启')) {
 			g.d6ciCurrentBegin = 0;
 			d6AnalysisLog('ci.start.entry', {});
+			runStartEntryChain();
 			return true;
 		}
 		if (oper([OP.CONFIRM_SHIKIGAMI], '六道茨木_确定试炼式神')) {
 			g.d6ciCurrentBegin = 0;
 			d6AnalysisLog('ci.start.confirm_shikigami', {});
-			pollStartNext(OP.START_DEPLOY, '六道茨木_上阵开启', () => {
-				startRun();
-				d6AnalysisLog('ci.start.deploy', { times: g.d6ciTimes, via: 'start_poll' });
-				runStartDeployChain();
-			});
+			runStartConfirmChain();
 			return true;
 		}
 		if (oper([OP.WEAPON_PICK], '六道茨木_法器-金刚杵')) {
 			d6AnalysisLog('ci.start.weapon', {});
 			pollStartNext(OP.INIT_SKILL, '六道茨木_初始技能-大妖威势', () => {
+				markMapReturn('start_skill');
 				d6AnalysisLog('ci.start.skill', { via: 'start_poll' });
 				sleep(300);
 			});
 			return true;
 		}
 		if (oper([OP.INIT_SKILL], '六道茨木_初始技能-大妖威势')) {
+			markMapReturn('start_skill');
 			d6AnalysisLog('ci.start.skill', {});
 			sleep(300);
 			return true;
@@ -2030,7 +2134,12 @@ export class Func324 implements IFuncOrigin {
 			return true;
 		}
 		if (leaveIslandOverlay([OP.QUENLIAN_EXIT], '六道茨木_淬炼-离开', '淬炼之屿：直接离开', 750, 'quenlian')) {
-			d6AnalysisLog('ci.quenlian.exit', {});
+			const qNow = now();
+			if (qNow - (g.d6ciLastQuenlianAt || 0) >= 10000) {
+				g.d6ciQuenlianCount = (g.d6ciQuenlianCount || 0) + 1;
+				g.d6ciLastQuenlianAt = qNow;
+			}
+			d6AnalysisLog('ci.quenlian.exit', { count: g.d6ciQuenlianCount });
 			return true;
 		}
 
@@ -2123,22 +2232,21 @@ export class Func324 implements IFuncOrigin {
 				thisScript.regionClick(blessing.oper as any);
 				log('战后双倍掉落弹窗命中，点击使用万相赐福');
 				d6AnalysisLog('ci.blessing.double_use', {});
+				const t0 = now();
+				while (now() - t0 < D6I_BLESSING_SETTLE_TIMEOUT_MS) {
+					sleep(D6I_SETTLE_POLL_MS);
+					thisScript.keepScreen();
+					if (oper([OP.SETTLE_DONE, OP.SETTLE_DONE_TALL], '六道茨木_结算_完成')) {
+						handleSettleDone('blessing_poll');
+						break;
+					}
+				}
 				return true;
 			}
 		}
 
 		if (oper([OP.SETTLE_DONE, OP.SETTLE_DONE_TALL], '六道茨木_结算_完成')) {
-			g.d6ciBossStartTime = 0;
-			d6AnalysisLog('ci.settle.done', {});
-			announceRunStats();
-			let statsHandled = false;
-			pollStartNext(OP.STATS_CONTINUE, '六道茨木_统计-点击空白继续', () => {
-				statsHandled = true;
-				finishStatsContinue('settle_poll');
-			}, D6I_SETTLE_STATS_TIMEOUT_MS, D6I_SETTLE_POLL_MS);
-			if (!statsHandled) {
-				checkOverTimesSwitch();
-			}
+			handleSettleDone();
 			return true;
 		}
 
